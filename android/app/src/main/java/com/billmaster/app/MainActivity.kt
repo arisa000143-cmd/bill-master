@@ -82,7 +82,20 @@ fun BillMasterApp(vm: MainViewModel = viewModel()) {
             composable("register") { RegisterScreen(vm, { nav.navigate("business_select") { popUpTo("register") { inclusive = true } } }, { nav.popBackStack() }) }
             composable("business_select") { BusinessSelectScreen(vm) { nav.navigate("dashboard") { popUpTo("business_select") { inclusive = true } } } }
             composable("dashboard") { DashboardScreen(vm) { nav.navigate(it) } }
-            composable("create_invoice") { CreateInvoiceScreen(vm) { nav.navigate("invoices") { popUpTo("create_invoice") { inclusive = true } } } }
+            composable("create_invoice") {
+                CreateInvoiceScreen(vm, preselectedCustomerId = null) {
+                    nav.navigate("invoices") { popUpTo("create_invoice") { inclusive = true } }
+                }
+            }
+            composable(
+                route = "create_invoice/{customerId}",
+                arguments = listOf(navArgument("customerId") { type = NavType.LongType })
+            ) { entry ->
+                val cid = entry.arguments?.getLong("customerId")
+                CreateInvoiceScreen(vm, preselectedCustomerId = cid) {
+                    nav.navigate("invoices") { popUpTo("create_invoice/{customerId}") { inclusive = true } }
+                }
+            }
             composable("invoices") { InvoiceHistoryScreen(vm) { nav.navigate("create_invoice") } }
             composable("customers") { CustomerListScreen(vm) { customerId -> nav.navigate("customer_profile/$customerId") } }
             composable(
@@ -90,7 +103,12 @@ fun BillMasterApp(vm: MainViewModel = viewModel()) {
                 arguments = listOf(navArgument("customerId") { type = NavType.LongType })
             ) { entry ->
                 val customerId = entry.arguments?.getLong("customerId") ?: 0L
-                CustomerProfileScreen(vm, customerId) { nav.popBackStack() }
+                CustomerProfileScreen(
+                    customerId = customerId,
+                    viewModel = vm,
+                    onBack = { nav.popBackStack() },
+                    onCreateBillForCustomer = { cId -> nav.navigate("create_invoice/$cId") }
+                )
             }
             composable("products") { ProductListScreen(vm) }
             composable("inventory") { InventoryScreen(vm) }
