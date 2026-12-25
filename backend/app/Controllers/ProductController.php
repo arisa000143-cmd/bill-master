@@ -71,19 +71,7 @@ final class ProductController
         }
 
         $businessId = (int) $request->business['id'];
-        $ownerId = (int) $request->business['owner_id'];
-        $plan = AuthService::getEffectivePlan($ownerId);
-        $maxProducts = (int) ($plan['max_products'] ?? 100);
-
         $pdo = Database::connection();
-        $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM products WHERE business_id = :bid AND is_active = 1');
-        $cntStmt->execute(['bid' => $businessId]);
-        $currentCount = (int) $cntStmt->fetchColumn();
-
-        if ($currentCount >= $maxProducts) {
-            return Response::error("Product limit reached ({$currentCount}/{$maxProducts}) for your {$plan['name']} plan.", 403, 'plan_limit_reached');
-        }
-
         $openingStock = number_format((float) ($data['opening_stock'] ?? 0), 3, '.', '');
 
         Database::beginTransaction();

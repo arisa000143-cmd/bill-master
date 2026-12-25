@@ -33,14 +33,14 @@ data class UiState(
     val user: UserDto? = null,
     val businesses: List<BusinessDto> = emptyList(),
     val activeBusiness: BusinessDto? = null,
+    val adsConfig: AdsConfigDto? = null,
     val dashboard: DashboardDto? = null,
     val invoices: List<InvoiceSummaryDto> = emptyList(),
     val customers: List<CustomerDto> = emptyList(),
+    val customerLedger: CustomerLedgerDto? = null,
     val products: List<ProductDto> = emptyList(),
     val expenses: List<ExpenseDto> = emptyList(),
-    val pnlReport: PnlReportDto? = null,
-    val plans: List<PlanDto> = emptyList(),
-    val activePlan: PlanDto? = null
+    val pnlReport: PnlReportDto? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -101,6 +101,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true)
             try {
+                val adsCfg = try {
+                    RetrofitClient.api.getAdsConfig().data
+                } catch (_: Exception) {
+                    null
+                }
                 val me = RetrofitClient.api.me().data ?: throw IllegalStateException("Session invalid")
                 val businesses = me.businesses
                 dao.upsertBusinesses(businesses.map { CachedBusinessEntity(it.id, it.name, it.state, it.gstin, it.role) })
@@ -115,11 +120,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     user = me.user,
                     businesses = businesses,
                     activeBusiness = activeBiz,
-                    activePlan = me.plan
+                    adsConfig = adsCfg ?: _state.value.adsConfig
                 )
                 if (activeBiz != null) refreshBusinessData()
             } catch (e: Exception) {
-                val cachedBiz = dao.getBusinesses().map { BusinessDto(it.id, it.name, it.gstin, it.state, null, null, null, null, it.role) }
+                val cachedBiz = dao.getBusinesses().map {
+                    BusinessDto(
+                        id = it.id,
+                        name = it.name,
+                        gstRegistered = !it.gstin.isNullOrBlank(),
+                        gstin = it.gstin,
+                        state = it.state,
+                        phone = null,
+                        email = null,
+                        address = null,
+                        invoicePrefix = "BM",
+                        startingInvoiceNumber = 1,
+                        nextInvoiceNumber = 1,
+                        role = it.role
+                    )
+                }
                 _state.value = _state.value.copy(loading = false, businesses = cachedBiz, error = e.message)
             }
         }
@@ -132,11 +152,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshBusinessData()
     }
 
-    fun createBusiness(name: String, stateStr: String?, gstin: String?, phone: String?, onDone: () -> Unit) {
+    fun createBusiness(
+        name: String,
+        stateStr: String?,
+        gstRegistered: Boolean,
+        gstin: String?,
+        phone: String?,
+        invoicePrefix: String = "BM",
+        startingInvoiceNumber: Int = 1,
+        onDone: () -> Unit
+    ) {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
             try {
-                val biz = RetrofitClient.api.createBusiness(CreateBusinessRequest(name, stateStr, gstin, phone)).data
+                val req = CreateBusinessRequest(
+                    name = name.trim(),
+                    state = stateStr?.trim()?.ifBlank { null },
+                    gstRegistered = gstRegistered,
+                    gstin = if (gstRegistered) gstin?.trim()?.uppercase()?.ifBlank { null } else null,
+                    phone = phone?.trim()?.ifBlank { null },
+                    invoicePrefix = invoicePrefix.trim().uppercase().ifBlank { "BM" },
+                    startingInvoiceNumber = startingInvoiceNumber.coerceAtLeast(1)
+                )
+                val biz = RetrofitClient.api.createBusiness(req).data
                 if (biz != null) {
                     RetrofitClient.activeBusinessId = biz.id
                     prefs.edit().putLong("business_id", biz.id).apply()
@@ -145,6 +183,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onDone()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(loading = false, error = e.message)
+            }
+        }
+    }
+
+    fun updateBusinessSettings(
+        businessId: Long,
+        name: String,
+        stateStr: String?,
+        gstRegistered: Boolean,
+        gstin: String?,
+        phone: String?,
+        address: String?,
+        invoicePrefix: String,
+        startingInvoiceNumber: Int
+    ) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            try {
+                val req = CreateBusinessRequest(
+                    name = name.trim(),
+                    state = stateStr?.trim()?.ifBlank { null },
+                    gstRegistered = gstRegistered,
+                    gstin = if (gstRegistered) gstin?.trim()?.uppercase()?.ifBlank { null } else null,
+                    phone = phone?.trim()?.ifBlank { null },
+                    address = address?.trim()?.ifBlank { null },
+                    invoicePrefix = invoicePrefix.trim().uppercase().ifBlank { "BM" },
+                    startingInvoiceNumber = startingInvoiceNumber.coerceAtLeast(1)
+                )
+                val updated = RetrofitClient.api.updateBusiness(businessId, req).data
+                if (updated != null) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        activeBusiness = updated,
+                        businesses = _state.value.businesses.map { if (it.id == updated.id) updated else it },
+                        message = "Business settings saved"
+                    )
+                } else {
+                    _state.value = _state.value.copy(loading = false, message = "Business settings saved")
+                }
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(loading = false, error = e.message ?: "Failed to update business")
             }
         }
     }
@@ -159,7 +238,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val prods = RetrofitClient.api.getProducts().data ?: emptyList()
                 val exps = RetrofitClient.api.getExpenses().data ?: emptyList()
                 val pnl = RetrofitClient.api.getProfitAndLoss().data
-                val plans = RetrofitClient.api.getPlans().data ?: emptyList()
 
                 dao.upsertProducts(prods.map {
                     CachedProductEntity(it.id, bizId, it.name, it.sku, it.sellingPrice, it.gstRate, it.currentStock)
@@ -171,8 +249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     customers = custs,
                     products = prods,
                     expenses = exps,
-                    pnlReport = pnl,
-                    plans = plans
+                    pnlReport = pnl
                 )
             } catch (e: Exception) {
                 val cachedProds = dao.getProducts(bizId).map {
@@ -183,14 +260,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createCustomer(name: String, phone: String?, stateStr: String?, gstin: String?) {
+    fun createCustomer(name: String, phone: String, address: String, onCreated: ((CustomerDto) -> Unit)? = null) {
         viewModelScope.launch {
             try {
-                RetrofitClient.api.createCustomer(CreateCustomerRequest(name, phone, stateStr, gstin))
+                val res = RetrofitClient.api.createCustomer(CreateCustomerRequest(name.trim(), phone.trim(), address.trim()))
                 _state.value = _state.value.copy(message = "Customer added")
                 refreshBusinessData()
+                res.data?.let { onCreated?.invoke(it) }
             } catch (e: Exception) {
-                _state.value = _state.value.copy(error = e.message)
+                _state.value = _state.value.copy(error = e.message ?: "Failed to add customer")
+            }
+        }
+    }
+
+    fun updateCustomer(id: Long, name: String, phone: String, address: String) {
+        viewModelScope.launch {
+            try {
+                RetrofitClient.api.updateCustomer(id, CreateCustomerRequest(name.trim(), phone.trim(), address.trim()))
+                _state.value = _state.value.copy(message = "Customer updated")
+                refreshBusinessData()
+                if (_state.value.customerLedger?.customer?.id == id) {
+                    loadCustomerLedger(id)
+                }
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(error = e.message ?: "Failed to update customer")
+            }
+        }
+    }
+
+    fun deleteCustomer(id: Long) {
+        viewModelScope.launch {
+            try {
+                RetrofitClient.api.deleteCustomer(id)
+                _state.value = _state.value.copy(message = "Customer deleted")
+                refreshBusinessData()
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(error = e.message ?: "Cannot delete customer")
+            }
+        }
+    }
+
+    fun importContacts(contacts: List<ContactImportItem>, onDone: (ImportContactsResultDto?) -> Unit) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            try {
+                val res = RetrofitClient.api.importCustomers(ImportContactsRequest(contacts))
+                val data = res.data
+                val msg = if (data != null) {
+                    "Imported ${data.importedCount} contact(s)" +
+                        if (data.duplicateCount > 0) ", ${data.duplicateCount} duplicate(s) skipped" else ""
+                } else {
+                    "Contacts imported"
+                }
+                _state.value = _state.value.copy(loading = false, message = msg)
+                refreshBusinessData()
+                onDone(data)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(loading = false, error = e.message ?: "Import failed")
+                onDone(null)
+            }
+        }
+    }
+
+    fun loadCustomerLedger(customerId: Long) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            try {
+                val ledger = RetrofitClient.api.getCustomerLedger(customerId).data
+                _state.value = _state.value.copy(loading = false, customerLedger = ledger)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(loading = false, error = e.message ?: "Failed to load customer ledger")
             }
         }
     }
@@ -234,28 +373,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createInvoice(
         customerId: Long,
         type: String,
+        isGst: Boolean,
         date: String,
         discountType: String,
         discountValue: Double,
         paid: Double,
+        paymentMethod: String,
         items: List<InvoiceItemInput>,
-        onDone: () -> Unit
+        onDone: (CreatedInvoiceResponseDto?) -> Unit
     ) {
         viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
             try {
-                RetrofitClient.api.createInvoice(
-                    CreateInvoiceRequest(customerId, type, date, discountType, discountValue, paid, items)
+                val res = RetrofitClient.api.createInvoice(
+                    CreateInvoiceRequest(
+                        customerId = customerId,
+                        invoiceType = type,
+                        isGst = isGst,
+                        invoiceDate = date,
+                        discountType = discountType,
+                        discountValue = discountValue,
+                        amountPaid = paid,
+                        paymentMethod = paymentMethod,
+                        items = items
+                    )
                 )
-                _state.value = _state.value.copy(message = "Invoice created")
+                _state.value = _state.value.copy(loading = false, message = "Bill saved")
                 refreshBusinessData()
-                onDone()
+                onDone(res.data)
             } catch (e: Exception) {
-                _state.value = _state.value.copy(error = e.message)
+                _state.value = _state.value.copy(loading = false, error = e.message ?: "Failed to save bill")
             }
         }
     }
 
-    fun recordPayment(partyId: Long, invoiceId: Long?, amount: Double, method: String = "upi") {
+    fun recordPayment(partyId: Long, invoiceId: Long?, amount: Double, method: String = "upi", onDone: (() -> Unit)? = null) {
         viewModelScope.launch {
             try {
                 RetrofitClient.api.createPayment(
@@ -271,6 +423,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _state.value = _state.value.copy(message = "Payment recorded")
                 refreshBusinessData()
+                if (_state.value.customerLedger?.customer?.id == partyId) {
+                    loadCustomerLedger(partyId)
+                }
+                onDone?.invoke()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(error = e.message)
             }
@@ -306,6 +462,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (e: Exception) {
             _state.value = _state.value.copy(error = e.message ?: "Could not open WhatsApp")
+        }
+    }
+
+    fun shareInvoicePdfOnWhatsApp(
+        context: Context,
+        invoiceId: Long,
+        invoiceNumber: String,
+        rawPhone: String?,
+        message: String
+    ) {
+        viewModelScope.launch {
+            try {
+                val pdfFile = withContext(Dispatchers.IO) {
+                    val body = RetrofitClient.api.downloadInvoicePdf(invoiceId)
+                    val dir = File(context.cacheDir, "pdfs").apply { mkdirs() }
+                    val file = File(dir, "${invoiceNumber.replace("/", "_")}.pdf")
+                    body.byteStream().use { input ->
+                        FileOutputStream(file).use { output -> input.copyTo(output) }
+                    }
+                    file
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", pdfFile)
+                val digits = rawPhone?.filter { it.isDigit() } ?: ""
+                val waPhone = when {
+                    digits.length == 10 -> "91$digits"
+                    digits.length > 10 -> digits
+                    else -> ""
+                }
+                val waIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/pdf"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TEXT, message)
+                    if (waPhone.isNotEmpty()) {
+                        putExtra("jid", "$waPhone@s.whatsapp.net")
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    setPackage("com.whatsapp")
+                }
+                try {
+                    context.startActivity(waIntent)
+                } catch (_: Exception) {
+                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_TEXT, message)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(fallback, "Share Bill $invoiceNumber"))
+                }
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(error = e.message ?: "Could not share PDF")
+            }
         }
     }
 
@@ -372,17 +580,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 _state.value = _state.value.copy(error = e.message ?: "PDF error")
-            }
-        }
-    }
-
-    fun requestUpgrade(planId: Long, cycle: String, reference: String) {
-        viewModelScope.launch {
-            try {
-                RetrofitClient.api.requestUpgrade(UpgradeRequest(planId, cycle, "upi", reference))
-                _state.value = _state.value.copy(message = "Upgrade submitted for verification")
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(error = e.message)
             }
         }
     }

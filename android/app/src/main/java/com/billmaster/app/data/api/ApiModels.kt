@@ -33,15 +33,26 @@ data class MePayload(
     val businesses: List<BusinessDto>
 )
 
+data class AdsConfigDto(
+    @SerializedName("ads_enabled") val adsEnabled: Boolean = false,
+    @SerializedName("android_app_id") val androidAppId: String? = null,
+    @SerializedName("banner_units") val bannerUnits: Map<String, String?>? = null,
+    val placements: Map<String, Boolean>? = null,
+    @SerializedName("consent_required") val consentRequired: Boolean = false
+)
+
 data class BusinessDto(
     val id: Long,
     val name: String,
+    @SerializedName("gst_registered") val gstRegistered: Boolean = false,
     val gstin: String?,
     val state: String?,
     val phone: String?,
     val email: String?,
     val address: String?,
-    @SerializedName("invoice_prefix") val invoicePrefix: String?,
+    @SerializedName("invoice_prefix") val invoicePrefix: String? = "BM",
+    @SerializedName("starting_invoice_number") val startingInvoiceNumber: Int = 1,
+    @SerializedName("next_invoice_number") val nextInvoiceNumber: Int = 1,
     val role: String?
 )
 
@@ -64,6 +75,7 @@ data class InvoiceSummaryDto(
     @SerializedName("invoice_type") val invoiceType: String,
     @SerializedName("invoice_date") val invoiceDate: String,
     @SerializedName("grand_total") val grandTotal: String,
+    @SerializedName("amount_paid") val amountPaid: String? = null,
     @SerializedName("balance_due") val balanceDue: String?,
     @SerializedName("payment_status") val paymentStatus: String,
     @SerializedName("customer_id") val customerId: Long?,
@@ -71,14 +83,50 @@ data class InvoiceSummaryDto(
     @SerializedName("customer_phone") val customerPhone: String?
 )
 
+data class CreatedInvoiceResponseDto(
+    val invoice: InvoiceSummaryDto,
+    val customer: CustomerDto? = null
+)
+
 data class CustomerDto(
     val id: Long,
     val name: String,
     val phone: String?,
-    val state: String?,
-    val gstin: String?,
-    @SerializedName("total_sales") val totalSales: String?,
-    @SerializedName("outstanding_balance") val outstandingBalance: String?
+    val address: String? = null,
+    val state: String? = null,
+    val gstin: String? = null,
+    @SerializedName("total_sales") val totalSales: String? = null,
+    @SerializedName("outstanding_balance") val outstandingBalance: String? = null
+)
+
+data class CustomerLedgerSummaryDto(
+    @SerializedName("total_bills") val totalBills: Int = 0,
+    @SerializedName("total_sales") val totalSales: String = "0.00",
+    @SerializedName("total_paid") val totalPaid: String = "0.00",
+    @SerializedName("outstanding_balance") val outstandingBalance: String = "0.00",
+    @SerializedName("pending_balance") val pendingBalance: String = "0.00"
+)
+
+data class CustomerLedgerDto(
+    val customer: CustomerDto,
+    val summary: CustomerLedgerSummaryDto,
+    val invoices: List<InvoiceSummaryDto>
+)
+
+data class ContactImportItem(
+    val name: String,
+    val phone: String,
+    val address: String = ""
+)
+
+data class ImportContactsRequest(
+    val contacts: List<ContactImportItem>
+)
+
+data class ImportContactsResultDto(
+    @SerializedName("imported_count") val importedCount: Int = 0,
+    @SerializedName("duplicate_count") val duplicateCount: Int = 0,
+    @SerializedName("invalid_count") val invalidCount: Int = 0
 )
 
 data class ProductDto(
@@ -125,8 +173,21 @@ data class PlanDto(
 
 data class LoginRequest(val email: String, val password: String, @SerializedName("device_name") val deviceName: String = "android")
 data class RegisterRequest(val name: String, val email: String, val phone: String?, val password: String, @SerializedName("device_name") val deviceName: String = "android")
-data class CreateBusinessRequest(val name: String, val state: String?, val gstin: String?, val phone: String?)
-data class CreateCustomerRequest(val name: String, val phone: String?, val state: String?, val gstin: String?)
+data class CreateBusinessRequest(
+    val name: String,
+    val state: String?,
+    @SerializedName("gst_registered") val gstRegistered: Boolean = false,
+    val gstin: String? = null,
+    val phone: String? = null,
+    val address: String? = null,
+    @SerializedName("invoice_prefix") val invoicePrefix: String = "BM",
+    @SerializedName("starting_invoice_number") val startingInvoiceNumber: Int = 1
+)
+data class CreateCustomerRequest(
+    val name: String,
+    val phone: String,
+    val address: String
+)
 data class CreateProductRequest(
     val name: String,
     val sku: String?,
@@ -147,10 +208,12 @@ data class InvoiceItemInput(
 data class CreateInvoiceRequest(
     @SerializedName("customer_id") val customerId: Long,
     @SerializedName("invoice_type") val invoiceType: String,
+    @SerializedName("is_gst") val isGst: Boolean = false,
     @SerializedName("invoice_date") val invoiceDate: String,
     @SerializedName("discount_type") val discountType: String = "flat",
     @SerializedName("discount_value") val discountValue: Double = 0.0,
     @SerializedName("amount_paid") val amountPaid: Double,
+    @SerializedName("payment_method") val paymentMethod: String = "cash",
     val items: List<InvoiceItemInput>
 )
 data class CreatePaymentRequest(

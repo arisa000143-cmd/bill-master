@@ -1,6 +1,8 @@
 package com.billmaster.app.data.api
 
 import com.billmaster.app.BuildConfig
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonDeserializer
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -14,6 +16,26 @@ object RetrofitClient {
 
     @Volatile
     var activeBusinessId: Long? = null
+
+    private val flexibleBooleanDeserializer = JsonDeserializer<Boolean> { json, _, _ ->
+        when {
+            json.isJsonPrimitive -> {
+                val p = json.asJsonPrimitive
+                when {
+                    p.isBoolean -> p.asBoolean
+                    p.isNumber -> p.asInt != 0
+                    p.isString -> p.asString.equals("true", ignoreCase = true) || p.asString == "1"
+                    else -> false
+                }
+            }
+            else -> false
+        }
+    }
+
+    private val gson = GsonBuilder()
+        .registerTypeAdapter(Boolean::class.java, flexibleBooleanDeserializer)
+        .registerTypeAdapter(java.lang.Boolean::class.java, flexibleBooleanDeserializer)
+        .create()
 
     private val authInterceptor = Interceptor { chain ->
         val reqBuilder = chain.request().newBuilder()
@@ -36,7 +58,7 @@ object RetrofitClient {
         Retrofit.Builder()
             .baseUrl(BuildConfig.API_BASE_URL)
             .client(okHttp)
-            .addConverterFactory(GsonConverterFactory.create())
+            .addConverterFactory(GsonConverterFactory.create(gson))
             .build()
             .create(BillMasterApi::class.java)
     }

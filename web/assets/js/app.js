@@ -96,6 +96,23 @@
     $('#authView').classList.remove('hidden');
   }
 
+  function getActiveBusiness() {
+    const id = Api.getBusinessId();
+    return state.businesses.find((b) => String(b.id) === String(id)) || state.businesses[0] || null;
+  }
+
+  function isBizGstRegistered() {
+    const b = getActiveBusiness();
+    return Number(b?.gst_registered) === 1;
+  }
+
+  function normalizePhone(raw) {
+    let digits = String(raw || '').replace(/\D+/g, '');
+    if (digits.length > 10 && digits.startsWith('91')) digits = digits.slice(2);
+    if (digits.length > 10 && digits.startsWith('0')) digits = digits.replace(/^0+/, '');
+    return digits;
+  }
+
   async function loadSession() {
     const res = await Api.get('/auth/me', false);
     state.user = res.data.user;
@@ -105,7 +122,7 @@
     $('#authView').classList.add('hidden');
     $('#appShell').classList.remove('hidden');
     $('#userNameLabel').textContent = state.user.name;
-    $('#userPlanLabel').textContent = `${state.plan?.name || 'Free'} Plan`;
+    $('#userPlanLabel').textContent = 'All Features Free';
     $('#adminNavBtn').classList.toggle('hidden', state.user.system_role !== 'super_admin');
 
     renderBusinessSelect();
@@ -219,25 +236,49 @@
     });
   }
 
+  function bindGstToggle(selectEl, gstinWrapEl, gstinInputEl) {
+    const sync = () => {
+      const isYes = selectEl.value === '1';
+      gstinWrapEl.classList.toggle('hidden', !isYes);
+      gstinInputEl.required = isYes;
+      if (!isYes) gstinInputEl.value = '';
+    };
+    selectEl.addEventListener('change', sync);
+    sync();
+  }
+
   function promptCreateBusiness(required = false) {
     openModal('Create New Business', `
       <form id="createBizForm" class="auth-form">
         <div class="form-grid">
           <label>Business Name *<input name="name" required placeholder="Sharma Traders"></label>
           <label>State<input name="state" placeholder="Maharashtra"></label>
-          <label>GSTIN (Optional)<input name="gstin" placeholder="27AAPFU0939F1ZV"></label>
+          <label>GST Registered *
+            <select name="gst_registered" id="createBizGstReg">
+              <option value="0">NO (Non-GST)</option>
+              <option value="1">YES (GST Registered)</option>
+            </select>
+          </label>
+          <label id="createBizGstinWrap" class="hidden">GSTIN *<input name="gstin" id="createBizGstin" placeholder="27AAPFU0939F1ZV"></label>
           <label>Phone<input name="phone" placeholder="9876543210"></label>
           <label>Email<input name="email" type="email" placeholder="billing@sharmatraders.com"></label>
-          <label>Invoice Prefix<input name="invoice_prefix" value="INV"></label>
+          <label>Invoice Prefix<input name="invoice_prefix" value="BM" maxlength="20"></label>
+          <label>Starting Invoice Number<input name="starting_invoice_number" type="number" min="1" value="1"></label>
         </div>
         <label>Address<textarea name="address" rows="2"></textarea></label>
         <button type="submit" class="btn btn-primary">${required ? 'Create Business & Continue' : 'Create Business'}</button>
       </form>
     `);
+    bindGstToggle($('#createBizGstReg'), $('#createBizGstinWrap'), $('#createBizGstin'));
     $('#createBizForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        const body = Object.fromEntries(new FormData(e.target));
+        const fd = new FormData(e.target);
+        const body = Object.fromEntries(fd);
+        body.gst_registered = Number(body.gst_registered) === 1 ? 1 : 0;
+        body.starting_invoice_number = Math.max(1, Number(body.starting_invoice_number || 1));
+        body.invoice_prefix = (body.invoice_prefix || 'BM').trim() || 'BM';
+        if (!body.gst_registered) body.gstin = '';
         const res = await Api.post('/businesses', body, false);
         Api.setBusinessId(res.data.id);
         closeModal();
@@ -250,6 +291,7 @@
   }
 
   function navigate(page) {
+    if (page === 'subscriptions') page = 'dashboard';
     state.currentPage = page;
     document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
       b.classList.toggle('active', b.dataset.page === page);
@@ -263,13 +305,12 @@
       expenses: 'Expenses',
       payments: 'Payments',
       reports: 'Accounting Reports',
-      subscriptions: 'Subscription Plans',
       settings: 'Business Settings',
       admin: 'Super Admin Panel',
     };
     $('#pageTitle').textContent = titles[page] || 'BILL MASTER';
 
-    if (state.businesses.length === 0 && !['subscriptions', 'admin'].includes(page)) {
+    if (state.businesses.length === 0 && page !== 'admin') {
       $('#mainContent').innerHTML = `<div class="card"><p>Please create a business first to access ${esc(titles[page])}.</p></div>`;
       return;
     }
@@ -283,7 +324,6 @@
       expenses: renderExpenses,
       payments: renderPayments,
       reports: renderReports,
-      subscriptions: renderSubscriptions,
       settings: renderSettings,
       admin: renderAdmin,
     };
@@ -373,19 +413,76 @@
     });
   }
 
+  async function downloadInvoicePdf(id, invoiceNumber) {
+    const blob = await Api.fetchBlob(`/invoices/${id}/pdf`);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${String(invoiceNumber || 'Invoice_' + id).replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return blob;
+  }
+
+  async function shareInvoiceWhatsApp(id, invoiceNumber, customerPhone, grandTotal, balanceDue) {
+    const bizName = getActiveBusiness()?.name || 'BILL MASTER';
+    const safeInv = String(invoiceNumber || `INV-${id}`);
+    const filename = `${safeInv.replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+    const summaryText = `Hello from ${bizName},\nInvoice: ${safeInv}\nTotal: ${money(grandTotal)}\nBalance Due: ${money(balanceDue)}\nThank you for your business!`;
+
+    try {
+      const blob = await Api.fetchBlob(`/invoices/${id}/pdf`);
+      const pdfFile = new File([blob], filename, { type: 'application/pdf' });
+
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+        await navigator.share({
+          title: `Invoice ${safeInv}`,
+          text: summaryText,
+          files: [pdfFile],
+        });
+        toast('Shared invoice PDF!');
+        return;
+      }
+
+      // Fallback: download PDF and open WhatsApp chat without claiming PDF is attached
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+      const digits = normalizePhone(customerPhone);
+      const waDigits = digits.length === 10 ? `91${digits}` : digits;
+      const waUrl = waDigits
+        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(summaryText)}`
+        : `https://wa.me/?text=${encodeURIComponent(summaryText)}`;
+      window.open(waUrl, '_blank', 'noopener');
+      toast('PDF downloaded and WhatsApp opened.');
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      toast(err.message || 'Failed to share invoice.', 'error');
+    }
+  }
+
   async function renderInvoices() {
     const main = $('#mainContent');
+    const gstBiz = isBizGstRegistered();
     main.innerHTML = `
       <div class="card">
         <div class="card-header">
           <h3 class="card-title">Invoices &amp; Billing</h3>
-          <button id="newInvoiceBtn" class="btn btn-primary">+ Create Invoice</button>
+          <button id="newInvoiceBtn" class="btn btn-primary">+ Create Bill</button>
         </div>
         <div class="toolbar">
-          <input id="invSearch" placeholder="Search invoice # or customer...">
-          <select id="invTypeFilter" style="max-width:180px">
+          <input id="invSearch" placeholder="Search invoice #, customer, phone...">
+          <select id="invTypeFilter" style="max-width:190px">
             <option value="">All Types</option>
-            <option value="gst_invoice">GST Invoice</option>
+            ${gstBiz ? '<option value="gst_invoice">GST Invoice</option>' : ''}
             <option value="non_gst_invoice">Non-GST Invoice</option>
             <option value="estimate">Estimate / Quotation</option>
             <option value="proforma">Proforma</option>
@@ -417,9 +514,12 @@
           <td>${money(i.balance_due)}</td>
           <td><span class="badge badge-${i.payment_status === 'paid' ? 'success' : (i.payment_status === 'partial' ? 'warning' : 'danger')}">${esc(i.payment_status)}</span></td>
           <td>
-            <button class="btn btn-sm btn-outline" onclick="window.__bm.openPdf(${i.id})">PDF</button>
+            <button class="btn btn-sm btn-outline" onclick="window.__bm.viewInvoice(${i.id})">View</button>
+            <button class="btn btn-sm btn-outline" onclick="window.__bm.downloadPdf(${i.id}, '${esc(i.invoice_number)}')">PDF</button>
             <button class="btn btn-sm btn-outline" onclick="window.__bm.openPrint(${i.id}, 'a4')">A4</button>
             <button class="btn btn-sm btn-outline" onclick="window.__bm.openPrint(${i.id}, 'thermal')">80mm</button>
+            <button class="btn btn-sm btn-success" onclick="window.__bm.shareWhatsApp(${i.id}, '${esc(i.invoice_number)}', '${esc(i.customer_phone || '')}', ${Number(i.grand_total || 0)}, ${Number(i.balance_due || 0)})">WhatsApp</button>
+            ${Number(i.balance_due) > 0 ? `<button class="btn btn-sm btn-primary" onclick="window.__bm.recordPayment(${i.id}, ${i.customer_id}, '${esc(i.invoice_number)}', ${Number(i.balance_due)})">Pay</button>` : ''}
           </td>
         </tr>
       `).join('') || '<tr><td colspan="8">No invoices found.</td></tr>';
@@ -431,95 +531,339 @@
     await load();
   }
 
-  async function openCreateInvoiceModal(onDone) {
-    const [custRes, prodRes] = await Promise.all([Api.get('/customers?per_page=100'), Api.get('/products?per_page=100')]);
-    const customers = custRes.data || [];
-    const products = prodRes.data || [];
-    if (!customers.length) {
-      toast('Please add a customer first.', 'error');
-      return;
-    }
+  function openCustomerModal(customer = null, onSaved = null) {
+    const isEdit = Boolean(customer);
+    openModal(isEdit ? `Edit Customer: ${customer.name}` : 'Add Customer', `
+      <form id="custForm" class="auth-form">
+        <label>Name *<input name="name" required value="${esc(customer?.name || '')}" placeholder="Customer Full Name"></label>
+        <label>Phone Number *<input name="phone" required value="${esc(customer?.phone || '')}" placeholder="9876543210"></label>
+        <label>Address *<textarea name="address" rows="2" required placeholder="Full address">${esc(customer?.address || '')}</textarea></label>
+        <button type="submit" class="btn btn-primary">${isEdit ? 'Update Customer' : 'Save Customer'}</button>
+      </form>
+    `);
+    $('#custForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const body = {
+        name: String(fd.get('name') || '').trim(),
+        phone: String(fd.get('phone') || '').trim(),
+        address: String(fd.get('address') || '').trim(),
+      };
+      try {
+        const res = isEdit
+          ? await Api.put(`/customers/${customer.id}`, body)
+          : await Api.post('/customers', body);
+        closeModal();
+        toast(isEdit ? 'Customer updated!' : 'Customer added!');
+        if (onSaved) onSaved(res.data);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  }
 
-    openModal('Create Invoice', `
+  async function openCreateInvoiceModal(onDone) {
+    const [custRes, prodRes] = await Promise.all([Api.get('/customers?per_page=200'), Api.get('/products?per_page=200')]);
+    let customers = custRes.data || [];
+    const products = prodRes.data || [];
+    const gstRegistered = isBizGstRegistered();
+
+    openModal('Create Simple Bill', `
       <form id="createInvForm" class="auth-form">
-        <div class="form-grid">
-          <label>Customer *
-            <select name="customer_id" required>
-              ${customers.map((c) => `<option value="${c.id}">${esc(c.name)} (${esc(c.state || 'N/A')})</option>`).join('')}
-            </select>
-          </label>
-          <label>Invoice Type *
-            <select name="invoice_type">
-              <option value="gst_invoice">GST Invoice</option>
-              <option value="non_gst_invoice">Non-GST Invoice</option>
-              <option value="estimate">Estimate / Quotation</option>
-              <option value="proforma">Proforma Invoice</option>
-              <option value="sales_return">Sales Return</option>
-              <option value="credit_note">Credit Note</option>
-              <option value="debit_note">Debit Note</option>
-            </select>
-          </label>
-          <label>Invoice Date *<input type="date" name="invoice_date" value="${new Date().toISOString().slice(0, 10)}" required></label>
-          <label>Due Date<input type="date" name="due_date"></label>
-          <label>Amount Paid<input type="number" step="0.01" name="amount_paid" value="0"></label>
+        <!-- Step 1: Select Customer -->
+        <div class="step-section">
+          <div class="step-title">
+            <span>1. Select Customer</span>
+            <button type="button" id="quickAddCustBtn" class="btn btn-sm btn-outline">+ New Customer</button>
+          </div>
+          <div class="form-grid">
+            <label>Filter Customer<input id="invCustFilter" type="text" placeholder="Type name or phone..."></label>
+            <label>Customer *
+              <select name="customer_id" id="invCustomerSelect" required></select>
+            </label>
+          </div>
+          <div id="quickCustBox" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+            <div class="form-grid">
+              <label>Name *<input id="qcName" placeholder="Customer Name"></label>
+              <label>Phone Number *<input id="qcPhone" placeholder="9876543210"></label>
+              <label>Address *<input id="qcAddress" placeholder="Address"></label>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <button type="button" id="qcSaveBtn" class="btn btn-sm btn-primary">Save &amp; Select</button>
+              <button type="button" id="qcCancelBtn" class="btn btn-sm btn-outline">Cancel</button>
+            </div>
+          </div>
         </div>
-        <div class="card" style="padding:12px;">
-          <div class="card-header"><strong>Line Items</strong><button type="button" id="addInvRowBtn" class="btn btn-sm btn-outline">+ Add Item</button></div>
+
+        <!-- Step 2 & 3: Items & Quantity -->
+        <div class="step-section">
+          <div class="step-title">
+            <span>2-3. Pick / Search Items &amp; Quantity</span>
+            <button type="button" id="addInvRowBtn" class="btn btn-sm btn-outline">+ Add Item</button>
+          </div>
+          <input id="invProdSearch" type="text" placeholder="Filter product dropdown by name..." style="margin-bottom:10px;">
           <div id="invItemsWrap"></div>
         </div>
-        <button type="submit" class="btn btn-primary">Save Invoice</button>
+
+        <!-- Step 4 & 5: Optional Discount & GST / Non-GST -->
+        <div class="step-section">
+          <div class="step-title">
+            <span>4-5. Discount &amp; Tax Type</span>
+            ${gstRegistered ? '' : '<span class="badge badge-neutral">Non-GST Registered Business</span>'}
+          </div>
+          <div class="form-grid">
+            <label>Discount Type
+              <select name="discount_type" id="invDiscType">
+                <option value="flat">Flat (₹)</option>
+                <option value="percent">Percent (%)</option>
+              </select>
+            </label>
+            <label>Discount Value<input type="number" step="0.01" min="0" name="discount_value" id="invDiscVal" value="0"></label>
+            ${gstRegistered ? `
+              <label>Bill Type *
+                <select name="invoice_type" id="invTypeSelect">
+                  <option value="gst_invoice">GST Invoice</option>
+                  <option value="non_gst_invoice">Non-GST Invoice</option>
+                  <option value="estimate">Estimate / Quotation</option>
+                  <option value="proforma">Proforma Invoice</option>
+                </select>
+              </label>
+            ` : '<input type="hidden" name="invoice_type" id="invTypeSelect" value="non_gst_invoice">'}
+            <label>Bill Date *<input type="date" name="invoice_date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+          </div>
+        </div>
+
+        <!-- Step 6: Live Total Calculation -->
+        <div class="totals-box" id="invLiveTotals">
+          <div class="totals-row"><span>Subtotal</span><strong id="ltSubtotal">₹0.00</strong></div>
+          <div class="totals-row"><span>Discount</span><span id="ltDiscount">-₹0.00</span></div>
+          <div class="totals-row ${gstRegistered ? '' : 'hidden'}" id="ltTaxRow"><span>Total GST</span><span id="ltTax">₹0.00</span></div>
+          <div class="totals-row grand"><span>Grand Total</span><span id="ltGrand">₹0.00</span></div>
+          <div class="totals-row"><span>Balance Due</span><strong id="ltBalance">₹0.00</strong></div>
+        </div>
+
+        <!-- Step 7 & 8: Amount Received & Payment Method -->
+        <div class="step-section">
+          <div class="step-title">
+            <span>7-8. Amount Received &amp; Payment Method</span>
+            <button type="button" id="invFullPaidBtn" class="btn btn-sm btn-outline">Mark Full Paid</button>
+          </div>
+          <div class="form-grid">
+            <label>Amount Received (₹)<input type="number" step="0.01" min="0" name="amount_paid" id="invAmountPaid" value="0"></label>
+            <label>Payment Method
+              <select name="payment_method">
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="bank_transfer">Bank Transfer</option>
+                <option value="card">Card</option>
+                <option value="cheque">Cheque</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <!-- Step 9: Save Bill -->
+        <button type="submit" class="btn btn-primary btn-block">9. Save Bill</button>
       </form>
     `);
 
+    const populateCustomers = (filterText = '', selectedId = null) => {
+      const sel = $('#invCustomerSelect');
+      const q = filterText.trim().toLowerCase();
+      const filtered = customers.filter((c) => !q || String(c.name).toLowerCase().includes(q) || String(c.phone || '').includes(q));
+      if (!filtered.length) {
+        sel.innerHTML = '<option value="">No matching customer</option>';
+        return;
+      }
+      sel.innerHTML = filtered.map((c) => `<option value="${c.id}">${esc(c.name)} (${esc(c.phone || 'N/A')})</option>`).join('');
+      if (selectedId) sel.value = String(selectedId);
+    };
+    populateCustomers();
+
+    $('#invCustFilter').addEventListener('input', (e) => populateCustomers(e.target.value));
+    $('#quickAddCustBtn').addEventListener('click', () => $('#quickCustBox').classList.toggle('hidden'));
+    $('#qcCancelBtn').addEventListener('click', () => $('#quickCustBox').classList.add('hidden'));
+    $('#qcSaveBtn').addEventListener('click', async () => {
+      const name = $('#qcName').value.trim();
+      const phone = $('#qcPhone').value.trim();
+      const address = $('#qcAddress').value.trim();
+      if (!name || !phone || !address) {
+        toast('Name, Phone Number, and Address are required.', 'error');
+        return;
+      }
+      try {
+        const res = await Api.post('/customers', { name, phone, address });
+        customers.unshift(res.data);
+        populateCustomers('', res.data.id);
+        $('#qcName').value = '';
+        $('#qcPhone').value = '';
+        $('#qcAddress').value = '';
+        $('#quickCustBox').classList.add('hidden');
+        toast('Customer added & selected!');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    const isGstActive = () => gstRegistered && $('#invTypeSelect').value !== 'non_gst_invoice';
+
+    const buildProdOptions = (filter = '') => {
+      const q = filter.trim().toLowerCase();
+      const list = products.filter((p) => !q || String(p.name).toLowerCase().includes(q) || String(p.sku || '').toLowerCase().includes(q));
+      return `<option value="">-- Custom Item --</option>` + list.map((p) =>
+        `<option value="${p.id}" data-name="${esc(p.name)}" data-rate="${p.selling_price}" data-gst="${p.gst_rate}">${esc(p.name)} (₹${p.selling_price} | Stock: ${p.current_stock})</option>`
+      ).join('');
+    };
+
+    const recalcTotals = () => {
+      const gstOn = isGstActive();
+      const taxRow = $('#ltTaxRow');
+      if (taxRow) taxRow.classList.toggle('hidden', !gstOn);
+
+      let subtotal = 0;
+      let totalTax = 0;
+      document.querySelectorAll('#invItemsWrap .inv-row-grid').forEach((row) => {
+        const qty = Math.max(0, Number(row.querySelector('.inv-qty').value || 0));
+        const rate = Math.max(0, Number(row.querySelector('.inv-rate').value || 0));
+        const gstInput = row.querySelector('.inv-gst');
+        const gstRate = gstOn ? Math.max(0, Number(gstInput?.value || 0)) : 0;
+        const lineSub = qty * rate;
+        subtotal += lineSub;
+        totalTax += (lineSub * gstRate) / 100;
+        if (gstInput) gstInput.classList.toggle('hidden', !gstOn);
+        row.classList.toggle('non-gst', !gstOn);
+      });
+
+      const discType = $('#invDiscType').value;
+      const discVal = Math.max(0, Number($('#invDiscVal').value || 0));
+      let discAmt = discType === 'percent' ? (subtotal * discVal) / 100 : discVal;
+      if (discAmt > subtotal) discAmt = subtotal;
+
+      const grand = Math.max(0, subtotal - discAmt + totalTax);
+      const paid = Math.min(grand, Math.max(0, Number($('#invAmountPaid').value || 0)));
+      const balance = Math.max(0, grand - paid);
+
+      $('#ltSubtotal').textContent = money(subtotal);
+      $('#ltDiscount').textContent = `-${money(discAmt)}`;
+      $('#ltTax').textContent = money(totalTax);
+      $('#ltGrand').textContent = money(grand);
+      $('#ltBalance').textContent = money(balance);
+      return { grand };
+    };
+
     const addRow = () => {
+      const gstOn = isGstActive();
       const div = document.createElement('div');
-      div.className = 'form-grid';
-      div.style.marginBottom = '8px';
+      div.className = `inv-row-grid ${gstOn ? '' : 'non-gst'}`;
       div.innerHTML = `
-        <select class="inv-prod">
-          <option value="">Custom Item</option>
-          ${products.map((p) => `<option value="${p.id}" data-name="${esc(p.name)}" data-rate="${p.selling_price}" data-gst="${p.gst_rate}">${esc(p.name)} (Stock: ${p.current_stock})</option>`).join('')}
-        </select>
-        <input class="inv-name" placeholder="Item name" required>
-        <input class="inv-qty" type="number" step="0.01" value="1" placeholder="Qty" required>
-        <input class="inv-rate" type="number" step="0.01" value="0" placeholder="Rate" required>
-        <input class="inv-gst" type="number" step="0.01" value="18" placeholder="GST%">
+        <select class="inv-prod">${buildProdOptions($('#invProdSearch').value)}</select>
+        <input class="inv-name" placeholder="Item name *" required>
+        <input class="inv-qty" type="number" step="0.01" min="0.01" value="1" placeholder="Qty" required>
+        <input class="inv-rate" type="number" step="0.01" min="0" value="0" placeholder="Rate ₹" required>
+        <input class="inv-gst ${gstOn ? '' : 'hidden'}" type="number" step="0.01" min="0" value="${gstOn ? '18' : '0'}" placeholder="GST%">
+        <button type="button" class="btn btn-sm btn-danger-outline inv-del-row" title="Remove">&times;</button>
       `;
       div.querySelector('.inv-prod').addEventListener('change', (e) => {
         const opt = e.target.selectedOptions[0];
-        if (opt.value) {
+        if (opt && opt.value) {
           div.querySelector('.inv-name').value = opt.dataset.name;
           div.querySelector('.inv-rate').value = opt.dataset.rate;
-          div.querySelector('.inv-gst').value = opt.dataset.gst;
+          if (div.querySelector('.inv-gst')) div.querySelector('.inv-gst').value = opt.dataset.gst;
+        }
+        recalcTotals();
+      });
+      div.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', recalcTotals));
+      div.querySelector('.inv-del-row').addEventListener('click', () => {
+        if (document.querySelectorAll('#invItemsWrap .inv-row-grid').length > 1) {
+          div.remove();
+          recalcTotals();
         }
       });
       $('#invItemsWrap').appendChild(div);
+      recalcTotals();
     };
+
     addRow();
     $('#addInvRowBtn').addEventListener('click', addRow);
+    $('#invProdSearch').addEventListener('input', (e) => {
+      const opts = buildProdOptions(e.target.value);
+      document.querySelectorAll('#invItemsWrap .inv-prod').forEach((sel) => {
+        const cur = sel.value;
+        sel.innerHTML = opts;
+        if (cur) sel.value = cur;
+      });
+    });
+    $('#invDiscType').addEventListener('change', recalcTotals);
+    $('#invDiscVal').addEventListener('input', recalcTotals);
+    $('#invAmountPaid').addEventListener('input', recalcTotals);
+    if ($('#invTypeSelect') && $('#invTypeSelect').tagName === 'SELECT') {
+      $('#invTypeSelect').addEventListener('change', recalcTotals);
+    }
+    $('#invFullPaidBtn').addEventListener('click', () => {
+      const { grand } = recalcTotals();
+      $('#invAmountPaid').value = grand.toFixed(2);
+      recalcTotals();
+    });
 
     $('#createInvForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const items = [...document.querySelectorAll('#invItemsWrap > div')].map((row) => ({
+      const custId = Number(fd.get('customer_id'));
+      if (!custId) {
+        toast('Please select or create a customer first.', 'error');
+        return;
+      }
+      const gstOn = isGstActive();
+      const items = [...document.querySelectorAll('#invItemsWrap .inv-row-grid')].map((row) => ({
         product_id: row.querySelector('.inv-prod').value ? Number(row.querySelector('.inv-prod').value) : null,
-        item_name: row.querySelector('.inv-name').value,
+        item_name: row.querySelector('.inv-name').value.trim(),
         quantity: Number(row.querySelector('.inv-qty').value),
         rate: Number(row.querySelector('.inv-rate').value),
-        gst_rate: Number(row.querySelector('.inv-gst').value),
+        gst_rate: gstOn ? Number(row.querySelector('.inv-gst').value || 0) : 0,
       }));
       try {
-        await Api.post('/invoices', {
-          customer_id: Number(fd.get('customer_id')),
-          invoice_type: fd.get('invoice_type'),
+        const res = await Api.post('/invoices', {
+          customer_id: custId,
+          invoice_type: gstRegistered ? fd.get('invoice_type') : 'non_gst_invoice',
+          is_gst: gstOn,
           invoice_date: fd.get('invoice_date'),
-          due_date: fd.get('due_date') || null,
+          discount_type: fd.get('discount_type'),
+          discount_value: Number(fd.get('discount_value') || 0),
           amount_paid: Number(fd.get('amount_paid') || 0),
+          payment_method: fd.get('payment_method'),
           items,
         });
-        closeModal();
-        toast('Invoice created!');
-        onDone();
+        toast('Bill saved!');
+        if (onDone) onDone();
+
+        // Step 10: Post-Save Card
+        const saved = res.data;
+        const inv = saved.invoice;
+        const cust = saved.customer || {};
+        openModal(`Bill Saved: ${inv.invoice_number}`, `
+          <div class="post-save-card">
+            <div class="badge badge-success" style="margin-bottom:8px;">Saved Successfully</div>
+            <h3 style="margin:4px 0;">${esc(inv.invoice_number)}</h3>
+            <p style="margin:4px 0;color:var(--text-muted);font-size:13px;">Customer: <strong>${esc(cust.name || '')}</strong></p>
+            <div class="totals-box" style="margin-top:12px;text-align:left;">
+              <div class="totals-row"><span>Grand Total</span><strong>${money(inv.grand_total)}</strong></div>
+              <div class="totals-row"><span>Amount Paid</span><span>${money(inv.amount_paid)}</span></div>
+              <div class="totals-row"><span>Balance Due</span><strong>${money(inv.balance_due)}</strong></div>
+            </div>
+            <div class="post-save-actions">
+              <button type="button" id="psShareWaBtn" class="btn btn-success">Share on WhatsApp</button>
+              <button type="button" id="psDownloadPdfBtn" class="btn btn-primary">Download PDF</button>
+              <button type="button" id="psPrintA4Btn" class="btn btn-outline">Print A4</button>
+              <button type="button" id="psPrint80Btn" class="btn btn-outline">Print 80mm</button>
+              <button type="button" id="psNewBillBtn" class="btn btn-outline">+ New Bill</button>
+            </div>
+          </div>
+        `);
+        $('#psShareWaBtn').addEventListener('click', () => shareInvoiceWhatsApp(inv.id, inv.invoice_number, cust.phone, inv.grand_total, inv.balance_due));
+        $('#psDownloadPdfBtn').addEventListener('click', () => downloadInvoicePdf(inv.id, inv.invoice_number).catch((err) => toast(err.message, 'error')));
+        $('#psPrintA4Btn').addEventListener('click', () => window.__bm.openPrint(inv.id, 'a4'));
+        $('#psPrint80Btn').addEventListener('click', () => window.__bm.openPrint(inv.id, 'thermal'));
+        $('#psNewBillBtn').addEventListener('click', () => openCreateInvoiceModal(onDone));
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -530,11 +874,17 @@
     const main = $('#mainContent');
     main.innerHTML = `
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Customers</h3><button id="addCustBtn" class="btn btn-primary">+ Add Customer</button></div>
-        <div class="toolbar"><input id="custSearch" placeholder="Search name, phone, GSTIN..."></div>
+        <div class="card-header">
+          <h3 class="card-title">Customers</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="importCustBtn" class="btn btn-outline">Import from Contacts</button>
+            <button id="addCustBtn" class="btn btn-primary">+ Add Customer</button>
+          </div>
+        </div>
+        <div class="toolbar"><input id="custSearch" placeholder="Search by name or phone number..."></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Name</th><th>Phone</th><th>State</th><th>GSTIN</th><th>Total Sales</th><th>Outstanding</th><th>Ledger</th></tr></thead>
+            <thead><tr><th>Name</th><th>Phone</th><th>Address</th><th>Total Bills</th><th>Total Sales</th><th>Pending Balance</th><th>Actions</th></tr></thead>
             <tbody id="custTbody"><tr><td colspan="7">Loading...</td></tr></tbody>
           </table>
         </div>
@@ -543,45 +893,188 @@
     const load = async () => {
       const q = encodeURIComponent($('#custSearch').value.trim());
       const res = await Api.get(`/customers?search=${q}`);
-      $('#custTbody').innerHTML = (res.data || []).map((c) => `
+      const list = res.data || [];
+      $('#custTbody').innerHTML = list.map((c) => `
         <tr>
-          <td><strong>${esc(c.name)}</strong></td>
+          <td><button class="link-btn" onclick="window.__bm.viewCustLedger(${c.id})">${esc(c.name)}</button></td>
           <td>${esc(c.phone || '-')}</td>
-          <td>${esc(c.state || '-')}</td>
-          <td>${esc(c.gstin || '-')}</td>
+          <td>${esc(c.address || '-')}</td>
+          <td>${Number(c.total_bills || 0)}</td>
           <td>${money(c.total_sales)}</td>
           <td>${money(c.outstanding_balance)}</td>
-          <td><button class="btn btn-sm btn-outline" onclick="window.__bm.viewCustLedger(${c.id})">Ledger</button></td>
+          <td>
+            <button class="btn btn-sm btn-outline" onclick="window.__bm.viewCustLedger(${c.id})">Profile</button>
+            <button class="btn btn-sm btn-outline" onclick="window.__bm.editCustomer(${c.id})">Edit</button>
+            <button class="btn btn-sm btn-danger-outline" onclick="window.__bm.deleteCustomer(${c.id}, '${esc(c.name)}')">Delete</button>
+          </td>
         </tr>
       `).join('') || '<tr><td colspan="7">No customers found.</td></tr>';
     };
     $('#custSearch').addEventListener('input', load);
-    $('#addCustBtn').addEventListener('click', () => {
-      openModal('Add Customer', `
-        <form id="addCustForm" class="auth-form">
-          <div class="form-grid">
-            <label>Name *<input name="name" required></label>
-            <label>Phone<input name="phone"></label>
-            <label>Email<input name="email" type="email"></label>
-            <label>State<input name="state"></label>
-            <label>GSTIN<input name="gstin"></label>
-            <label>Opening Balance<input name="opening_balance" type="number" step="0.01" value="0"></label>
-          </div>
-          <label>Address<textarea name="address" rows="2"></textarea></label>
-          <button type="submit" class="btn btn-primary">Save Customer</button>
-        </form>
-      `);
-      $('#addCustForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        try {
-          await Api.post('/customers', Object.fromEntries(new FormData(e.target)));
-          closeModal();
-          toast('Customer added!');
-          load();
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    });
+    $('#addCustBtn').addEventListener('click', () => openCustomerModal(null, load));
+    $('#importCustBtn').addEventListener('click', () => openImportContactsModal(load));
     await load();
+  }
+
+  async function openImportContactsModal(onDone) {
+    let existingPhones = new Set();
+    try {
+      const existingRes = await Api.get('/customers?per_page=500');
+      (existingRes.data || []).forEach((c) => {
+        const p = normalizePhone(c.phone);
+        if (p) existingPhones.add(p);
+      });
+    } catch {}
+
+    const hasContactPicker = Boolean(navigator.contacts && typeof navigator.contacts.select === 'function');
+    let staged = [];
+
+    openModal('Import Customers from Contacts', `
+      <div class="auth-form">
+        ${hasContactPicker ? `
+          <div class="step-section">
+            <div class="step-title"><span>Phone Contact Picker</span></div>
+            <button type="button" id="pickDeviceContactsBtn" class="btn btn-primary btn-sm">Pick from Phone Contacts</button>
+          </div>
+        ` : ''}
+        <div class="step-section">
+          <div class="step-title"><span>CSV / Paste Contacts</span></div>
+          <p style="margin:0 0 8px;font-size:12px;color:var(--text-muted);">Paste lines as <code>Name, Phone</code> (or upload a .csv file).</p>
+          <input type="file" id="csvContactFile" accept=".csv,.txt" style="margin-bottom:8px;">
+          <textarea id="pasteContactsArea" rows="4" placeholder="Aarav Sharma, 9876543210&#10;Priya Patel, 9123456789"></textarea>
+          <button type="button" id="parseContactsBtn" class="btn btn-outline btn-sm" style="margin-top:8px;">Parse Contacts</button>
+        </div>
+
+        <div id="stagedContactsWrap" class="hidden">
+          <div class="card-header" style="margin-bottom:8px;">
+            <strong style="font-size:13px;">Preview &amp; Edit Contacts</strong>
+            <span id="importSummaryText" style="font-size:12px;color:var(--text-muted);"></span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Import</th><th>Name *</th><th>Phone *</th><th>Address</th><th>Status</th><th></th></tr></thead>
+              <tbody id="stagedContactsBody"></tbody>
+            </table>
+          </div>
+          <button type="button" id="confirmImportBtn" class="btn btn-primary btn-block" style="margin-top:12px;">Import Selected Contacts</button>
+        </div>
+      </div>
+    `);
+
+    const renderStaged = () => {
+      const wrap = $('#stagedContactsWrap');
+      if (!staged.length) {
+        wrap.classList.add('hidden');
+        return;
+      }
+      wrap.classList.remove('hidden');
+      const seenInBatch = new Set();
+      let readyCount = 0;
+      let dupCount = 0;
+
+      $('#stagedContactsBody').innerHTML = staged.map((row, idx) => {
+        const norm = normalizePhone(row.phone);
+        const isValid = row.name.trim().length > 0 && /^[0-9]{7,15}$/.test(norm);
+        const isDup = isValid && (existingPhones.has(norm) || seenInBatch.has(norm));
+        if (isValid && !isDup) {
+          seenInBatch.add(norm);
+          if (row.selected) readyCount++;
+        } else if (isDup) {
+          dupCount++;
+        }
+        const statusBadge = !isValid
+          ? '<span class="badge badge-danger">Invalid</span>'
+          : (isDup ? '<span class="badge badge-warning">Duplicate</span>' : '<span class="badge badge-success">Ready</span>');
+        return `
+          <tr data-idx="${idx}">
+            <td><input type="checkbox" class="imp-chk" ${row.selected && isValid && !isDup ? 'checked' : ''} ${!isValid || isDup ? 'disabled' : ''} style="width:auto;"></td>
+            <td><input class="imp-name" value="${esc(row.name)}"></td>
+            <td><input class="imp-phone" value="${esc(row.phone)}"></td>
+            <td><input class="imp-addr" value="${esc(row.address || '')}" placeholder="Optional"></td>
+            <td>${statusBadge}</td>
+            <td><button type="button" class="btn btn-sm btn-danger-outline imp-del">&times;</button></td>
+          </tr>
+        `;
+      }).join('');
+
+      $('#importSummaryText').textContent = `${readyCount} ready, ${dupCount} duplicate(s)`;
+
+      $('#stagedContactsBody').querySelectorAll('tr').forEach((tr) => {
+        const idx = Number(tr.dataset.idx);
+        tr.querySelector('.imp-chk')?.addEventListener('change', (e) => { staged[idx].selected = e.target.checked; });
+        tr.querySelector('.imp-name').addEventListener('change', (e) => { staged[idx].name = e.target.value; renderStaged(); });
+        tr.querySelector('.imp-phone').addEventListener('change', (e) => { staged[idx].phone = e.target.value; renderStaged(); });
+        tr.querySelector('.imp-addr').addEventListener('input', (e) => { staged[idx].address = e.target.value; });
+        tr.querySelector('.imp-del').addEventListener('click', () => { staged.splice(idx, 1); renderStaged(); });
+      });
+    };
+
+    const appendLines = (text) => {
+      const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      for (const line of lines) {
+        const parts = line.split(/[,\t;]+/).map((p) => p.trim());
+        if (parts.length >= 2) {
+          if (parts[0].toLowerCase() === 'name' && parts[1].toLowerCase().includes('phone')) continue;
+          staged.push({ name: parts[0], phone: parts[1], address: parts[2] || '', selected: true });
+        }
+      }
+      renderStaged();
+    };
+
+    if (hasContactPicker) {
+      $('#pickDeviceContactsBtn').addEventListener('click', async () => {
+        try {
+          const picked = await navigator.contacts.select(['name', 'tel'], { multiple: true });
+          for (const c of picked || []) {
+            const name = Array.isArray(c.name) ? (c.name[0] || '') : (c.name || '');
+            const tel = Array.isArray(c.tel) ? (c.tel[0] || '') : (c.tel || '');
+            if (name || tel) {
+              staged.push({ name: String(name).trim(), phone: String(tel).trim(), address: '', selected: true });
+            }
+          }
+          renderStaged();
+        } catch (err) {
+          toast(err.message || 'Contact picker cancelled.', 'error');
+        }
+      });
+    }
+
+    $('#csvContactFile').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      $('#pasteContactsArea').value = text;
+      appendLines(text);
+    });
+
+    $('#parseContactsBtn').addEventListener('click', () => {
+      appendLines($('#pasteContactsArea').value);
+    });
+
+    $('#confirmImportBtn').addEventListener('click', async () => {
+      const seen = new Set();
+      const contacts = [];
+      for (const row of staged) {
+        const norm = normalizePhone(row.phone);
+        if (row.selected && row.name.trim() && /^[0-9]{7,15}$/.test(norm) && !existingPhones.has(norm) && !seen.has(norm)) {
+          seen.add(norm);
+          contacts.push({ name: row.name.trim(), phone: norm, address: (row.address || '').trim() });
+        }
+      }
+      if (!contacts.length) {
+        toast('No valid non-duplicate contacts selected.', 'error');
+        return;
+      }
+      try {
+        const res = await Api.post('/customers/import', { contacts });
+        const d = res.data;
+        closeModal();
+        toast(`Imported ${d.imported_count} customer(s).${d.duplicate_count ? ` Skipped ${d.duplicate_count} duplicate(s).` : ''}`);
+        if (onDone) onDone();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
   }
 
   async function renderProducts() {
@@ -815,49 +1308,29 @@
     `;
   }
 
-  async function renderSubscriptions() {
-    const [plansRes, curRes] = await Promise.all([Api.get('/subscriptions/plans', false), Api.get('/subscriptions/current', false)]);
-    const plans = plansRes.data || [];
-    const cur = curRes.data;
-    $('#mainContent').innerHTML = `
-      <div class="card" style="margin-bottom:16px;">
-        <h3 class="card-title">Current Plan: ${esc(cur.effective_plan?.name)}</h3>
-        <p style="color:var(--text-muted);font-size:13px;">Businesses Used: ${cur.usage?.businesses_used} / ${cur.effective_plan?.max_businesses} | Max Products: ${cur.effective_plan?.max_products} | Max Invoices/mo: ${cur.effective_plan?.max_invoices_per_month}</p>
-      </div>
-      <div class="grid-4">
-        ${plans.map((pl) => `
-          <div class="card">
-            <h3 style="margin-top:0;">${esc(pl.name)}</h3>
-            <div class="kpi-value">${money(pl.price_monthly)}<span style="font-size:12px;font-weight:400;">/mo</span></div>
-            <p style="font-size:12px;color:var(--text-muted);">${esc(pl.description || '')}</p>
-            <ul style="font-size:12px;padding-left:18px;">
-              <li>Businesses: ${pl.max_businesses}</li>
-              <li>Users/Biz: ${pl.max_users_per_business}</li>
-              <li>Invoices/mo: ${pl.max_invoices_per_month}</li>
-              <li>Products: ${pl.max_products}</li>
-            </ul>
-            ${pl.slug !== 'free' ? `<button class="btn btn-primary btn-block btn-sm" onclick="window.__bm.requestUpgrade(${pl.id}, '${esc(pl.name)}')">Request Upgrade</button>` : ''}
-          </div>
-        `).join('')}
-      </div>
-    `;
-  }
-
   async function renderSettings() {
     const bizId = Api.getBusinessId();
     const res = await Api.get(`/businesses/${bizId}`);
     const b = res.data;
+    const isGst = Number(b.gst_registered) === 1;
     $('#mainContent').innerHTML = `
       <div class="card">
         <div class="card-header"><h3 class="card-title">Business Settings</h3></div>
         <form id="bizSettingsForm" class="auth-form">
           <div class="form-grid">
-            <label>Business Name<input name="name" value="${esc(b.name)}" required></label>
-            <label>GSTIN<input name="gstin" value="${esc(b.gstin || '')}"></label>
+            <label>Business Name *<input name="name" value="${esc(b.name)}" required></label>
             <label>State<input name="state" value="${esc(b.state || '')}"></label>
+            <label>GST Registered *
+              <select name="gst_registered" id="settingsBizGstReg">
+                <option value="0" ${!isGst ? 'selected' : ''}>NO (Non-GST)</option>
+                <option value="1" ${isGst ? 'selected' : ''}>YES (GST Registered)</option>
+              </select>
+            </label>
+            <label id="settingsBizGstinWrap" class="${isGst ? '' : 'hidden'}">GSTIN *<input name="gstin" id="settingsBizGstin" value="${esc(b.gstin || '')}" placeholder="27AAPFU0939F1ZV"></label>
             <label>Phone<input name="phone" value="${esc(b.phone || '')}"></label>
-            <label>Email<input name="email" value="${esc(b.email || '')}"></label>
-            <label>Invoice Prefix<input name="invoice_prefix" value="${esc(b.invoice_prefix || 'INV')}"></label>
+            <label>Email<input name="email" type="email" value="${esc(b.email || '')}"></label>
+            <label>Invoice Prefix<input name="invoice_prefix" value="${esc(b.invoice_prefix || 'BM')}" maxlength="20"></label>
+            <label>Starting Invoice Number<input name="starting_invoice_number" type="number" min="1" value="${Number(b.starting_invoice_number || 1)}"></label>
           </div>
           <label>Address<textarea name="address" rows="2">${esc(b.address || '')}</textarea></label>
           <label>Invoice Terms<textarea name="invoice_terms" rows="2">${esc(b.invoice_terms || '')}</textarea></label>
@@ -865,10 +1338,16 @@
         </form>
       </div>
     `;
+    bindGstToggle($('#settingsBizGstReg'), $('#settingsBizGstinWrap'), $('#settingsBizGstin'));
     $('#bizSettingsForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await Api.put(`/businesses/${bizId}`, Object.fromEntries(new FormData(e.target)));
+        const body = Object.fromEntries(new FormData(e.target));
+        body.gst_registered = Number(body.gst_registered) === 1 ? 1 : 0;
+        body.starting_invoice_number = Math.max(1, Number(body.starting_invoice_number || 1));
+        body.invoice_prefix = (body.invoice_prefix || 'BM').trim() || 'BM';
+        if (!body.gst_registered) body.gstin = '';
+        await Api.put(`/businesses/${bizId}`, body);
         toast('Settings updated!');
         await loadSession();
       } catch (err) { toast(err.message, 'error'); }
@@ -876,12 +1355,16 @@
   }
 
   async function renderAdmin() {
-    const [stats, subs, users] = await Promise.all([
+    const [stats, subs, users, adsRes] = await Promise.all([
       Api.get('/admin/stats', false),
       Api.get('/admin/subscriptions', false),
       Api.get('/admin/users', false),
+      Api.get('/admin/ads', false),
     ]);
     const st = stats.data;
+    const adCfg = adsRes.data?.settings || {};
+    const adMetrics = adsRes.data?.metrics || [];
+
     $('#mainContent').innerHTML = `
       <div class="grid-4">
         <div class="card"><div class="kpi-label">Total Users</div><div class="kpi-value">${st.total_users}</div></div>
@@ -889,6 +1372,49 @@
         <div class="card"><div class="kpi-label">Active Subscriptions</div><div class="kpi-value">${st.active_subscriptions}</div></div>
         <div class="card"><div class="kpi-label">Pending Verifications</div><div class="kpi-value">${st.pending_subscriptions}</div></div>
       </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <h3 class="card-title">Advertisement Controls</h3>
+          <a href="/privacy.html" target="_blank" class="btn btn-sm btn-outline" style="text-decoration:none;">View Public Privacy &amp; Ad Page</a>
+        </div>
+        <form id="adminAdsForm" class="auth-form">
+          <div class="form-grid">
+            <label class="checkbox-row"><input type="checkbox" name="ads_enabled" ${Number(adCfg.ads_enabled) === 1 ? 'checked' : ''}> Enable Ads Globally (Android AdMob)</label>
+            <label class="checkbox-row"><input type="checkbox" name="adsense_enabled" ${Number(adCfg.adsense_enabled) === 1 ? 'checked' : ''}> Enable Public AdSense</label>
+            <label class="checkbox-row"><input type="checkbox" name="consent_required" ${Number(adCfg.consent_required) === 1 ? 'checked' : ''}> Require Ad Consent</label>
+          </div>
+          <div class="form-grid">
+            <label>AdSense Client ID<input name="adsense_client_id" value="${esc(adCfg.adsense_client_id || '')}" placeholder="ca-pub-xxxxxxxxxxxxxxxx"></label>
+            <label>Android AdMob App ID<input name="android_app_id" value="${esc(adCfg.android_app_id || '')}" placeholder="ca-app-pub-xxxx~yyyy"></label>
+            <label>Dashboard Banner Unit ID<input name="android_banner_dashboard" value="${esc(adCfg.android_banner_dashboard || '')}"></label>
+            <label>Items Banner Unit ID<input name="android_banner_items" value="${esc(adCfg.android_banner_items || '')}"></label>
+            <label>Customers Banner Unit ID<input name="android_banner_customers" value="${esc(adCfg.android_banner_customers || '')}"></label>
+            <label>Reports Banner Unit ID<input name="android_banner_reports" value="${esc(adCfg.android_banner_reports || '')}"></label>
+          </div>
+          <div class="form-grid">
+            <label class="checkbox-row"><input type="checkbox" name="placement_dashboard" ${Number(adCfg.placement_dashboard) === 1 ? 'checked' : ''}> Placement: Dashboard</label>
+            <label class="checkbox-row"><input type="checkbox" name="placement_items" ${Number(adCfg.placement_items) === 1 ? 'checked' : ''}> Placement: Items</label>
+            <label class="checkbox-row"><input type="checkbox" name="placement_customers" ${Number(adCfg.placement_customers) === 1 ? 'checked' : ''}> Placement: Customers</label>
+            <label class="checkbox-row"><input type="checkbox" name="placement_reports" ${Number(adCfg.placement_reports) === 1 ? 'checked' : ''}> Placement: Reports</label>
+          </div>
+          <button type="submit" class="btn btn-primary" style="max-width:220px;">Save Ad Settings</button>
+        </form>
+        <div class="table-wrap" style="margin-top:16px;">
+          <table>
+            <thead><tr><th>Platform</th><th>Placement</th><th>Event Type</th><th>Total</th></tr></thead>
+            <tbody>${adMetrics.map((m) => `
+              <tr>
+                <td>${esc(m.platform)}</td>
+                <td>${esc(m.placement)}</td>
+                <td>${esc(m.event_type)}</td>
+                <td><strong>${Number(m.total || 0)}</strong></td>
+              </tr>
+            `).join('') || '<tr><td colspan="4">No ad metrics recorded yet.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom:16px;">
         <div class="card-header"><h3 class="card-title">Subscription Verification Queue</h3></div>
         <div class="table-wrap"><table>
@@ -921,6 +1447,33 @@
         </table></div>
       </div>
     `;
+
+    $('#adminAdsForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const body = {
+        ads_enabled: form.ads_enabled.checked,
+        adsense_enabled: form.adsense_enabled.checked,
+        consent_required: form.consent_required.checked,
+        adsense_client_id: form.adsense_client_id.value.trim(),
+        android_app_id: form.android_app_id.value.trim(),
+        android_banner_dashboard: form.android_banner_dashboard.value.trim(),
+        android_banner_items: form.android_banner_items.value.trim(),
+        android_banner_customers: form.android_banner_customers.value.trim(),
+        android_banner_reports: form.android_banner_reports.value.trim(),
+        placement_dashboard: form.placement_dashboard.checked,
+        placement_items: form.placement_items.checked,
+        placement_customers: form.placement_customers.checked,
+        placement_reports: form.placement_reports.checked,
+      };
+      try {
+        await Api.put('/admin/ads', body, false);
+        toast('Advertisement settings saved!');
+        renderAdmin();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
   }
 
   window.__bm = {
@@ -930,22 +1483,166 @@
         window.open(URL.createObjectURL(blob), '_blank');
       } catch (err) { toast(err.message, 'error'); }
     },
+    downloadPdf: async (id, invNum) => {
+      try {
+        await downloadInvoicePdf(id, invNum);
+        toast('PDF downloaded!');
+      } catch (err) { toast(err.message, 'error'); }
+    },
     openPrint: async (id, mode) => {
       try {
         const blob = await Api.fetchBlob(`/invoices/${id}/print?mode=${mode}`);
         window.open(URL.createObjectURL(blob), '_blank');
       } catch (err) { toast(err.message, 'error'); }
     },
-    viewCustLedger: async (id) => {
-      const res = await Api.get(`/customers/${id}/ledger`);
-      const d = res.data;
-      openModal(`Ledger: ${d.customer.name}`, `
-        <p><strong>Total Sales:</strong> ${money(d.summary.total_sales)} | <strong>Outstanding:</strong> ${money(d.summary.outstanding_balance)}</p>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Invoice #</th><th>Date</th><th>Total</th><th>Paid</th><th>Balance</th></tr></thead>
-          <tbody>${d.invoices.map((i) => `<tr><td>${esc(i.invoice_number)}</td><td>${esc(i.invoice_date)}</td><td>${money(i.grand_total)}</td><td>${money(i.amount_paid)}</td><td>${money(i.balance_due)}</td></tr>`).join('')}</tbody>
-        </table></div>
+    shareWhatsApp: (id, invNum, phone, grandTotal, balanceDue) => shareInvoiceWhatsApp(id, invNum, phone, grandTotal, balanceDue),
+    viewInvoice: async (id) => {
+      try {
+        const res = await Api.get(`/invoices/${id}`);
+        const { invoice: inv, customer: cust, items } = res.data;
+        openModal(`Invoice: ${inv.invoice_number}`, `
+          <div style="margin-bottom:12px;">
+            <div><strong>Customer:</strong> ${esc(cust.name || '-')} (${esc(cust.phone || '-')})</div>
+            <div style="font-size:12px;color:var(--text-muted);">${esc(cust.address || '')}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">Date: ${esc(inv.invoice_date)} | Type: ${esc(inv.invoice_type)} | Status: <strong>${esc(inv.payment_status)}</strong></div>
+          </div>
+          <div class="table-wrap" style="margin-bottom:12px;">
+            <table>
+              <thead><tr><th>Item</th><th>Qty</th><th>Rate</th><th>GST</th><th>Total</th></tr></thead>
+              <tbody>${(items || []).map((it) => `
+                <tr>
+                  <td>${esc(it.item_name)}</td>
+                  <td>${Number(it.quantity)}</td>
+                  <td>${money(it.rate)}</td>
+                  <td>${Number(it.gst_rate)}%</td>
+                  <td>${money(it.line_total)}</td>
+                </tr>
+              `).join('')}</tbody>
+            </table>
+          </div>
+          <div class="totals-box" style="margin-bottom:12px;">
+            <div class="totals-row"><span>Subtotal</span><span>${money(inv.subtotal)}</span></div>
+            <div class="totals-row"><span>Discount</span><span>-${money(inv.discount_amount)}</span></div>
+            <div class="totals-row"><span>Tax</span><span>${money(inv.total_tax)}</span></div>
+            <div class="totals-row grand"><span>Grand Total</span><span>${money(inv.grand_total)}</span></div>
+            <div class="totals-row"><span>Paid</span><span>${money(inv.amount_paid)}</span></div>
+            <div class="totals-row"><span>Balance Due</span><strong>${money(inv.balance_due)}</strong></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" onclick="window.__bm.downloadPdf(${inv.id}, '${esc(inv.invoice_number)}')">Download PDF</button>
+            <button class="btn btn-sm btn-outline" onclick="window.__bm.openPrint(${inv.id}, 'a4')">Print A4</button>
+            <button class="btn btn-sm btn-outline" onclick="window.__bm.openPrint(${inv.id}, 'thermal')">Print 80mm</button>
+            <button class="btn btn-sm btn-success" onclick="window.__bm.shareWhatsApp(${inv.id}, '${esc(inv.invoice_number)}', '${esc(cust.phone || '')}', ${Number(inv.grand_total || 0)}, ${Number(inv.balance_due || 0)})">Share on WhatsApp</button>
+          </div>
+        `);
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    editCustomer: async (id) => {
+      try {
+        const res = await Api.get(`/customers/${id}`);
+        openCustomerModal(res.data, () => {
+          if (state.currentPage === 'customers') renderCustomers();
+        });
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    deleteCustomer: async (id, name) => {
+      if (!confirm(`Delete customer "${name}"?`)) return;
+      try {
+        await Api.del(`/customers/${id}`);
+        toast('Customer deleted.');
+        if (state.currentPage === 'customers') renderCustomers();
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    recordPayment: (invoiceId, customerId, invoiceNumber, balanceDue, onDone = null) => {
+      openModal(`Record Payment: ${invoiceNumber}`, `
+        <form id="recPayForm" class="auth-form">
+          <label>Amount (₹) *<input name="amount" type="number" step="0.01" min="0.01" max="${Number(balanceDue)}" value="${Number(balanceDue).toFixed(2)}" required></label>
+          <label>Payment Date *<input name="payment_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+          <label>Payment Method *
+            <select name="payment_method" required>
+              <option value="cash">Cash</option>
+              <option value="upi">UPI</option>
+              <option value="bank_transfer">Bank Transfer</option>
+              <option value="card">Card</option>
+              <option value="cheque">Cheque</option>
+            </select>
+          </label>
+          <label>Reference / UTR<input name="reference_number" placeholder="Optional"></label>
+          <label>Notes<input name="notes" placeholder="Payment notes"></label>
+          <button type="submit" class="btn btn-primary">Save Payment</button>
+        </form>
       `);
+      $('#recPayForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await Api.post('/payments', {
+            payment_direction: 'in',
+            party_type: 'customer',
+            party_id: customerId,
+            invoice_id: invoiceId,
+            amount: Number(fd.get('amount')),
+            payment_date: fd.get('payment_date'),
+            payment_method: fd.get('payment_method'),
+            reference_number: fd.get('reference_number') || null,
+            notes: fd.get('notes') || null,
+          });
+          closeModal();
+          toast('Payment recorded!');
+          if (onDone) onDone();
+          else if (state.currentPage === 'invoices') renderInvoices();
+          else if (state.currentPage === 'customers') renderCustomers();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    },
+    viewCustLedger: async (id) => {
+      try {
+        const res = await Api.get(`/customers/${id}/ledger`);
+        const d = res.data;
+        const c = d.customer;
+        const s = d.summary;
+        const pending = s.pending_balance ?? s.outstanding_balance;
+        openModal(`Customer Profile: ${c.name}`, `
+          <div class="step-section" style="margin-bottom:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+              <div>
+                <h3 style="margin:0 0 4px;">${esc(c.name)}</h3>
+                <div style="font-size:13px;color:var(--text-muted);">Phone: <strong>${esc(c.phone || '-')}</strong></div>
+                <div style="font-size:13px;color:var(--text-muted);">Address: ${esc(c.address || '-')}</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline" onclick="window.__bm.editCustomer(${c.id})">Edit Details</button>
+            </div>
+          </div>
+          <div class="grid-4" style="margin-bottom:14px;">
+            <div class="card" style="padding:12px;"><div class="kpi-label">Total Bills</div><div class="kpi-value" style="font-size:18px;">${Number(s.total_bills ?? (d.invoices || []).length)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Total Sales</div><div class="kpi-value" style="font-size:18px;">${money(s.total_sales)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="font-size:18px;">${money(s.total_paid ?? 0)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Pending Balance</div><div class="kpi-value" style="font-size:18px;color:${Number(pending) > 0 ? 'var(--danger)' : 'var(--success)'};">${money(pending)}</div></div>
+          </div>
+          <h4 style="margin:0 0 8px;">All Bills</h4>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Invoice #</th><th>Date</th><th>Total</th><th>Paid</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${(d.invoices || []).map((i) => `
+              <tr>
+                <td><strong>${esc(i.invoice_number)}</strong></td>
+                <td>${esc(i.invoice_date)}</td>
+                <td>${money(i.grand_total)}</td>
+                <td>${money(i.amount_paid)}</td>
+                <td>${money(i.balance_due)}</td>
+                <td><span class="badge badge-${i.payment_status === 'paid' ? 'success' : (i.payment_status === 'partial' ? 'warning' : 'danger')}">${esc(i.payment_status)}</span></td>
+                <td>
+                  <button class="btn btn-sm btn-outline" onclick="window.__bm.viewInvoice(${i.id})">View</button>
+                  <button class="btn btn-sm btn-outline" onclick="window.__bm.downloadPdf(${i.id}, '${esc(i.invoice_number)}')">PDF</button>
+                  <button class="btn btn-sm btn-outline" onclick="window.__bm.openPrint(${i.id}, 'a4')">A4</button>
+                  <button class="btn btn-sm btn-outline" onclick="window.__bm.openPrint(${i.id}, 'thermal')">80mm</button>
+                  <button class="btn btn-sm btn-success" onclick="window.__bm.shareWhatsApp(${i.id}, '${esc(i.invoice_number)}', '${esc(c.phone || '')}', ${Number(i.grand_total || 0)}, ${Number(i.balance_due || 0)})">WhatsApp</button>
+                  ${Number(i.balance_due) > 0 ? `<button class="btn btn-sm btn-primary" onclick="window.__bm.recordPayment(${i.id}, ${c.id}, '${esc(i.invoice_number)}', ${Number(i.balance_due)}, () => window.__bm.viewCustLedger(${c.id}))">Record Payment</button>` : ''}
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="7">No bills for this customer yet.</td></tr>'}</tbody>
+          </table></div>
+        `);
+      } catch (err) { toast(err.message, 'error'); }
     },
     adjustStock: (id, name) => {
       openModal(`Adjust Stock: ${name}`, `
@@ -959,23 +1656,6 @@
       $('#adjForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         try { await Api.post(`/products/${id}/stock-adjust`, Object.fromEntries(new FormData(e.target))); closeModal(); toast('Stock updated!'); renderProducts(); }
-        catch (err) { toast(err.message, 'error'); }
-      });
-    },
-    requestUpgrade: (planId, planName) => {
-      openModal(`Upgrade to ${planName}`, `
-        <form id="upgForm" class="auth-form">
-          <label>Billing Cycle<select name="billing_cycle"><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
-          <label>Payment Method<select name="payment_method"><option value="upi">UPI</option><option value="bank_transfer">Bank Transfer</option></select></label>
-          <label>Payment Reference / UTR *<input name="payment_reference" required placeholder="UTR123456789"></label>
-          <button type="submit" class="btn btn-primary">Submit for Verification</button>
-        </form>
-      `);
-      $('#upgForm').addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const body = Object.fromEntries(new FormData(e.target));
-        body.plan_id = planId;
-        try { await Api.post('/subscriptions/upgrade', body, false); closeModal(); toast('Upgrade submitted!'); renderSubscriptions(); }
         catch (err) { toast(err.message, 'error'); }
       });
     },

@@ -2,6 +2,7 @@ package com.billmaster.app.data.api
 
 import okhttp3.ResponseBody
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.PUT
@@ -10,6 +11,9 @@ import retrofit2.http.Query
 import retrofit2.http.Streaming
 
 interface BillMasterApi {
+    @GET("ads/config")
+    suspend fun getAdsConfig(): ApiResponse<AdsConfigDto>
+
     @POST("auth/login")
     suspend fun login(@Body body: LoginRequest): ApiResponse<AuthPayload>
 
@@ -41,7 +45,7 @@ interface BillMasterApi {
     suspend fun getInvoices(@Query("per_page") perPage: Int = 50): ApiResponse<List<InvoiceSummaryDto>>
 
     @POST("invoices")
-    suspend fun createInvoice(@Body body: CreateInvoiceRequest): ApiResponse<Any>
+    suspend fun createInvoice(@Body body: CreateInvoiceRequest): ApiResponse<CreatedInvoiceResponseDto>
 
     @Streaming
     @GET("invoices/{id}/pdf")
@@ -52,6 +56,18 @@ interface BillMasterApi {
 
     @POST("customers")
     suspend fun createCustomer(@Body body: CreateCustomerRequest): ApiResponse<CustomerDto>
+
+    @PUT("customers/{id}")
+    suspend fun updateCustomer(@Path("id") id: Long, @Body body: CreateCustomerRequest): ApiResponse<CustomerDto>
+
+    @DELETE("customers/{id}")
+    suspend fun deleteCustomer(@Path("id") id: Long): ApiResponse<Any?>
+
+    @POST("customers/import")
+    suspend fun importCustomers(@Body body: ImportContactsRequest): ApiResponse<ImportContactsResultDto>
+
+    @GET("customers/{id}/ledger")
+    suspend fun getCustomerLedger(@Path("id") id: Long): ApiResponse<CustomerLedgerDto>
 
     @GET("products")
     suspend fun getProducts(@Query("per_page") perPage: Int = 100): ApiResponse<List<ProductDto>>
@@ -70,10 +86,4 @@ interface BillMasterApi {
 
     @POST("payments")
     suspend fun createPayment(@Body body: CreatePaymentRequest): ApiResponse<Any>
-
-    @GET("subscriptions/plans")
-    suspend fun getPlans(): ApiResponse<List<PlanDto>>
-
-    @POST("subscriptions/upgrade")
-    suspend fun requestUpgrade(@Body body: UpgradeRequest): ApiResponse<Any>
 }

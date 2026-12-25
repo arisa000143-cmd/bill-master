@@ -10,17 +10,31 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.billmaster.app.ui.screens.*
 import com.billmaster.app.ui.theme.BillMasterTheme
 import com.billmaster.app.viewmodel.MainViewModel
+import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            val requestConfig = RequestConfiguration.Builder()
+                .setTagForChildDirectedTreatment(RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_UNSPECIFIED)
+                .setTagForUnderAgeOfConsent(RequestConfiguration.TAG_FOR_UNDER_AGE_OF_CONSENT_FALSE)
+                .setMaxAdContentRating(RequestConfiguration.MAX_AD_CONTENT_RATING_G)
+                .build()
+            MobileAds.setRequestConfiguration(requestConfig)
+            MobileAds.initialize(this) {}
+        } catch (_: Exception) {
+        }
         setContent {
             BillMasterTheme {
                 BillMasterApp()
@@ -36,7 +50,6 @@ fun BillMasterApp(vm: MainViewModel = viewModel()) {
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route ?: "splash"
 
-    val mainTabs = listOf("dashboard", "invoices", "customers", "products", "settings")
     val showChrome = route !in listOf("splash", "login", "register", "business_select")
 
     Scaffold(
@@ -71,13 +84,19 @@ fun BillMasterApp(vm: MainViewModel = viewModel()) {
             composable("dashboard") { DashboardScreen(vm) { nav.navigate(it) } }
             composable("create_invoice") { CreateInvoiceScreen(vm) { nav.navigate("invoices") { popUpTo("create_invoice") { inclusive = true } } } }
             composable("invoices") { InvoiceHistoryScreen(vm) { nav.navigate("create_invoice") } }
-            composable("customers") { CustomerListScreen(vm) }
+            composable("customers") { CustomerListScreen(vm) { customerId -> nav.navigate("customer_profile/$customerId") } }
+            composable(
+                route = "customer_profile/{customerId}",
+                arguments = listOf(navArgument("customerId") { type = NavType.LongType })
+            ) { entry ->
+                val customerId = entry.arguments?.getLong("customerId") ?: 0L
+                CustomerProfileScreen(vm, customerId) { nav.popBackStack() }
+            }
             composable("products") { ProductListScreen(vm) }
             composable("inventory") { InventoryScreen(vm) }
             composable("expenses") { ExpensesScreen(vm) }
             composable("reports") { ReportsScreen(vm) }
-            composable("subscription") { SubscriptionScreen(vm) }
-            composable("settings") { SettingsScreen(vm, { nav.navigate("business_select") }, { nav.navigate("subscription") }, { nav.navigate("login") { popUpTo(0) } }) }
+            composable("settings") { SettingsScreen(vm, { nav.navigate("business_select") }, { nav.navigate("login") { popUpTo(0) } }) }
         }
     }
 }

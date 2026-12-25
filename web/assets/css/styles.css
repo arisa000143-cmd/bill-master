@@ -127,3 +127,29 @@ th { color: var(--text-muted); font-weight: 600; font-size: 12px; text-transform
   .sidebar { position: fixed; left: -280px; top: 0; bottom: 0; z-index: 1200; transition: left 0.2s ease; }
   .sidebar.open { left: 0; }
 }
+
+.btn-success { background: var(--success); color: #fff; }
+.btn-success:hover { opacity: 0.92; }
+.link-btn { background: none; border: none; padding: 0; color: var(--primary); font-weight: 700; cursor: pointer; text-align: left; font-size: inherit; }
+.link-btn:hover { text-decoration: underline; }
+.badge-neutral { background: rgba(100, 116, 139, 0.14); color: var(--text-muted); }
+
+.step-section { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface-alt); }
+.step-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--primary); margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+.totals-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.totals-row { display: flex; justify-content: space-between; align-items: center; }
+.totals-row.grand { font-size: 16px; font-weight: 800; border-top: 1px solid var(--border); padding-top: 8px; margin-top: 4px; }
+
+.post-save-card { border: 1px solid var(--success); background: var(--surface-alt); border-radius: 14px; padding: 20px; text-align: center; }
+.post-save-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 16px; }
+
+.checkbox-row { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--text); cursor: pointer; }
+.checkbox-row input[type="checkbox"] { width: auto; }
+
+.inv-row-grid { display: grid; grid-template-columns: 1.4fr 1.2fr 0.7fr 0.9fr 0.7fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.inv-row-grid.non-gst { grid-template-columns: 1.5fr 1.3fr 0.8fr 1fr auto; }
+@media (max-width: 720px) {
+  .inv-row-grid, .inv-row-grid.non-gst { grid-template-columns: 1fr 1fr; }
+}
+

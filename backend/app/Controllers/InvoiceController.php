@@ -8,7 +8,6 @@ use BillMaster\Core\Database;
 use BillMaster\Core\Request;
 use BillMaster\Core\Response;
 use BillMaster\Services\AuditService;
-use BillMaster\Services\AuthService;
 use BillMaster\Services\PdfService;
 use BillMaster\Validation\Validator;
 
@@ -35,7 +34,7 @@ final class InvoiceController
             $params['cid'] = (int) $cid;
         }
         if ($search = trim((string) ($request->query('search') ?? ''))) {
-            $where .= ' AND (i.invoice_number LIKE :s OR c.name LIKE :s)';
+            $where .= ' AND (i.invoice_number LIKE :s OR c.name LIKE :s OR c.phone LIKE :s)';
             $params['s'] = '%' . $search . '%';
         }
 
@@ -67,9 +66,10 @@ final class InvoiceController
         $data = $request->all();
         $errors = Validator::validate($data, [
             'customer_id' => 'required|integer',
-            'invoice_type' => 'required|in:gst_invoice,non_gst_invoice,estimate,proforma,sales_invoice,sales_return,credit_note,debit_note',
+            'invoice_type' => 'in:gst_invoice,non_gst_invoice,estimate,proforma,sales_invoice,sales_return,credit_note,debit_note',
             'invoice_date' => 'required|date',
             'items' => 'required|array',
+            'payment_method' => 'in:cash,upi,bank_transfer,card,cheque,other',
         ]);
         if ($errors !== []) {
             return Response::error('Validation failed.', 422, 'validation_error', $errors);
@@ -80,19 +80,7 @@ final class InvoiceController
 
         $business = $request->business;
         $businessId = (int) $business['id'];
-        $ownerId = (int) $business['owner_id'];
-        $plan = AuthService::getEffectivePlan($ownerId);
-        $maxMonthlyInvoices = (int) ($plan['max_invoices_per_month'] ?? 50);
-
         $pdo = Database::connection();
-        $monthStart = date('Y-m-01');
-        $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM invoices WHERE business_id = :bid AND invoice_date >= :mstart');
-        $cntStmt->execute(['bid' => $businessId, 'mstart' => $monthStart]);
-        $monthCount = (int) $cntStmt->fetchColumn();
-
-        if ($monthCount >= $maxMonthlyInvoices) {
-            return Response::error("Monthly invoice limit reached ({$monthCount}/{$maxMonthlyInvoices}) for your {$plan['name']} plan.", 403, 'plan_limit_reached');
-        }
 
         // Verify customer belongs to this business
         $custStmt = $pdo->prepare('SELECT * FROM customers WHERE id = :cid AND business_id = :bid LIMIT 1');
@@ -102,22 +90,34 @@ final class InvoiceController
             return Response::error('Customer not found in this business.', 404, 'customer_not_found');
         }
 
-        $isGst = $data['invoice_type'] !== 'non_gst_invoice' && (($data['is_gst'] ?? true) !== false);
+        // Enforce Indian GST law: Non-GST registered business cannot issue GST tax invoices
+        $bizGstRegistered = (int) ($business['gst_registered'] ?? 0) === 1;
+        $requestedType = (string) ($data['invoice_type'] ?? ($bizGstRegistered ? 'gst_invoice' : 'non_gst_invoice'));
+        if (!$bizGstRegistered && $requestedType === 'gst_invoice') {
+            $requestedType = 'non_gst_invoice';
+        }
+        $isGst = $bizGstRegistered && $requestedType !== 'non_gst_invoice' && (($data['is_gst'] ?? true) !== false);
+
         $bizState = strtolower(trim((string) ($business['state'] ?? '')));
         $custState = strtolower(trim((string) ($data['place_of_supply'] ?? $customer['state'] ?? $bizState)));
         $isInterState = ($bizState !== '' && $custState !== '' && $bizState !== $custState);
 
         Database::beginTransaction();
         try {
-            // Determine invoice number
-            $invoiceNumber = trim((string) ($data['invoice_number'] ?? ''));
-            if ($invoiceNumber === '') {
-                $prefix = $business['invoice_prefix'] ?: 'INV';
-                $nextNum = (int) $business['next_invoice_number'];
-                $invoiceNumber = sprintf('%s-%05d', $prefix, $nextNum);
-                $pdo->prepare('UPDATE businesses SET next_invoice_number = next_invoice_number + 1 WHERE id = :bid')
-                    ->execute(['bid' => $businessId]);
-            }
+            // Atomic, locked invoice number generation per business (never reused)
+            $lockSql = Database::driver() === 'mysql'
+                ? 'SELECT invoice_prefix, next_invoice_number FROM businesses WHERE id = :bid FOR UPDATE'
+                : 'SELECT invoice_prefix, next_invoice_number FROM businesses WHERE id = :bid';
+            $lockStmt = $pdo->prepare($lockSql);
+            $lockStmt->execute(['bid' => $businessId]);
+            $seqRow = $lockStmt->fetch();
+
+            $prefix = ($seqRow['invoice_prefix'] ?? 'BM') ?: 'BM';
+            $nextNum = max(1, (int) ($seqRow['next_invoice_number'] ?? 1));
+            $invoiceNumber = sprintf('%s-%06d', $prefix, $nextNum);
+
+            $pdo->prepare('UPDATE businesses SET next_invoice_number = :nxt WHERE id = :bid')
+                ->execute(['nxt' => $nextNum + 1, 'bid' => $businessId]);
 
             $subtotal = '0.00';
             $totalCgst = '0.00';
@@ -125,8 +125,8 @@ final class InvoiceController
             $totalIgst = '0.00';
             $preparedItems = [];
 
-            $affectsStockOut = in_array($data['invoice_type'], ['gst_invoice', 'non_gst_invoice', 'sales_invoice'], true);
-            $affectsStockIn = in_array($data['invoice_type'], ['sales_return', 'credit_note'], true);
+            $affectsStockOut = in_array($requestedType, ['gst_invoice', 'non_gst_invoice', 'sales_invoice'], true);
+            $affectsStockIn = in_array($requestedType, ['sales_return', 'credit_note'], true);
 
             foreach ($data['items'] as $idx => $rawItem) {
                 if (empty($rawItem['item_name']) || !is_numeric($rawItem['quantity'] ?? null) || !is_numeric($rawItem['rate'] ?? null)) {
@@ -257,7 +257,7 @@ final class InvoiceController
                 'bid' => $businessId,
                 'cid' => (int) $data['customer_id'],
                 'inv_num' => $invoiceNumber,
-                'inv_type' => $data['invoice_type'],
+                'inv_type' => $requestedType,
                 'is_gst' => $isGst ? 1 : 0,
                 'inv_date' => $data['invoice_date'],
                 'due_date' => $data['due_date'] ?? null,
@@ -323,6 +323,22 @@ final class InvoiceController
                         'uid' => $request->user['id'],
                     ]);
                 }
+            }
+
+            if (bccomp($amountPaid, '0.00', 2) > 0) {
+                $pdo->prepare("
+                    INSERT INTO payments (business_id, payment_direction, party_type, party_id, invoice_id, amount, payment_date, payment_method, notes, created_by)
+                    VALUES (:bid, 'in', 'customer', :cid, :iid, :amt, :pdate, :pm, :notes, :uid)
+                ")->execute([
+                    'bid' => $businessId,
+                    'cid' => (int) $data['customer_id'],
+                    'iid' => $invoiceId,
+                    'amt' => $amountPaid,
+                    'pdate' => $data['invoice_date'],
+                    'pm' => $data['payment_method'] ?? 'cash',
+                    'notes' => "Initial payment for {$invoiceNumber}",
+                    'uid' => $request->user['id'],
+                ]);
             }
 
             Database::commit();

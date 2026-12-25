@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace BillMaster\Core;
 
+use BillMaster\Controllers\AdController;
 use BillMaster\Controllers\AdminController;
 use BillMaster\Controllers\AuthController;
 use BillMaster\Controllers\BusinessController;
@@ -75,6 +76,7 @@ final class App
         $custCtrl = new CustomerController();
         $router->get('/api/v1/customers', [$custCtrl, 'index'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.read')]);
         $router->post('/api/v1/customers', [$custCtrl, 'store'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.create')]);
+        $router->post('/api/v1/customers/import', [$custCtrl, 'importContacts'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.create')]);
         $router->get('/api/v1/customers/{id}', [$custCtrl, 'show'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.read')]);
         $router->put('/api/v1/customers/{id}', [$custCtrl, 'update'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.update')]);
         $router->delete('/api/v1/customers/{id}', [$custCtrl, 'destroy'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.delete')]);
@@ -141,6 +143,13 @@ final class App
         $router->get('/api/v1/admin/settings', fn (): Response => $adminCtrl->getSettings(), [$rateLimit, $auth, $superAdmin]);
         $router->put('/api/v1/admin/settings', [$adminCtrl, 'updateSettings'], [$rateLimit, $auth, $superAdmin]);
         $router->get('/api/v1/admin/audit-logs', fn (): Response => $adminCtrl->auditLogs(), [$rateLimit, $auth, $superAdmin]);
+
+        // Safe Advertisement Config & Admin Controls
+        $adCtrl = new AdController();
+        $router->get('/api/v1/ads/config', fn (): Response => $adCtrl->config(), [$rateLimit]);
+        $router->post('/api/v1/ads/event', [$adCtrl, 'recordEvent'], [$rateLimit]);
+        $router->get('/api/v1/admin/ads', fn (): Response => $adCtrl->adminGet(), [$rateLimit, $auth, $superAdmin]);
+        $router->put('/api/v1/admin/ads', [$adCtrl, 'adminUpdate'], [$rateLimit, $auth, $superAdmin]);
 
         return $router;
     }

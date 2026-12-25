@@ -132,4 +132,13 @@ if (!$checkAdmin->fetch()) {
     ]);
 }
 
+// Seed default safe Ad Settings (official Google test IDs)
+$hasAdSettings = (int) $pdo->query('SELECT COUNT(*) FROM ad_settings')->fetchColumn();
+if ($hasAdSettings === 0) {
+    $pdo->exec("
+        INSERT INTO ad_settings (ads_enabled, placement_dashboard, placement_items, placement_customers, placement_reports, adsense_enabled, consent_required)
+        VALUES (1, 1, 1, 1, 1, 0, 1)
+    ");
+}
+
 echo "Seed completed successfully.\n";

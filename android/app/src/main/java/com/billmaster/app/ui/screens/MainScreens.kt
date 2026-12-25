@@ -3,7 +3,6 @@ package com.billmaster.app.ui.screens
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.provider.ContactsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,8 +26,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.billmaster.app.data.api.ContactImportItem
+import com.billmaster.app.data.api.CreatedInvoiceResponseDto
+import com.billmaster.app.data.api.CustomerDto
 import com.billmaster.app.data.api.InvoiceItemInput
 import com.billmaster.app.data.api.InvoiceSummaryDto
+import com.billmaster.app.ui.components.AdBanner
 import com.billmaster.app.viewmodel.MainViewModel
 import java.time.LocalDate
 import kotlin.math.roundToInt
@@ -36,30 +39,47 @@ import kotlin.math.roundToInt
 private fun round2(value: Double): Double = (value * 100.0).roundToInt() / 100.0
 private fun fmt2(value: Double): String = String.format("%.2f", round2(value))
 
-private fun readContactFromUri(context: Context, contactUri: Uri): Pair<String, String>? {
+private fun normalizePhoneDigits(raw: String?): String {
+    val digits = raw?.filter { it.isDigit() } ?: ""
+    return if (digits.length > 10) digits.takeLast(10) else digits
+}
+
+private data class PhoneContactEntry(
+    val id: String,
+    val name: String,
+    val phone: String,
+    val selected: Boolean = false
+)
+
+private fun readAllPhoneContacts(context: Context): List<PhoneContactEntry> {
+    val result = mutableListOf<PhoneContactEntry>()
+    val seenPhones = mutableSetOf<String>()
     val resolver = context.contentResolver
-    var contactId: String? = null
-    var displayName = ""
-    resolver.query(contactUri, arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) {
-            contactId = c.getString(0)
-            displayName = c.getString(1) ?: ""
-        }
-    }
-    if (contactId == null) return null
-    var phone = ""
     resolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-        arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-        "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} = ?",
-        arrayOf(contactId),
-        null
-    )?.use { p ->
-        if (p.moveToFirst()) {
-            phone = p.getString(0) ?: ""
+        arrayOf(
+            ContactsContract.CommonDataKinds.Phone._ID,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        ),
+        null,
+        null,
+        "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+    )?.use { cursor ->
+        val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone._ID)
+        val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+        val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+        while (cursor.moveToNext()) {
+            val id = if (idIdx >= 0) cursor.getString(idIdx) ?: "" else ""
+            val name = if (nameIdx >= 0) (cursor.getString(nameIdx) ?: "").trim() else ""
+            val phone = if (numIdx >= 0) (cursor.getString(numIdx) ?: "").trim() else ""
+            val norm = normalizePhoneDigits(phone)
+            if (name.isNotBlank() && norm.length >= 7 && seenPhones.add(norm)) {
+                result.add(PhoneContactEntry(id = id.ifBlank { norm }, name = name, phone = phone))
+            }
         }
     }
-    return Pair(displayName.trim(), phone.trim())
+    return result
 }
 
 @Composable
@@ -68,7 +88,10 @@ fun BusinessSelectScreen(viewModel: MainViewModel, onSelected: () -> Unit) {
     var showCreate by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var stateStr by remember { mutableStateOf("") }
+    var gstRegistered by remember { mutableStateOf(false) }
     var gstin by remember { mutableStateOf("") }
+    var invoicePrefix by remember { mutableStateOf("BM") }
+    var startingInvoiceNum by remember { mutableStateOf("1") }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Select Business", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -81,7 +104,10 @@ fun BusinessSelectScreen(viewModel: MainViewModel, onSelected: () -> Unit) {
                 }) {
                     Column(Modifier.padding(16.dp)) {
                         Text(biz.name, fontWeight = FontWeight.Bold)
-                        Text("Role: ${biz.role ?: "owner"} | State: ${biz.state ?: "N/A"}", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Role: ${biz.role ?: "owner"} | State: ${biz.state ?: "N/A"} | ${if (biz.gstRegistered) "GST" else "Non-GST"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
@@ -97,18 +123,49 @@ fun BusinessSelectScreen(viewModel: MainViewModel, onSelected: () -> Unit) {
             title = { Text("New Business") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Business Name") })
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Business Name *") })
                     OutlinedTextField(value = stateStr, onValueChange = { stateStr = it }, label = { Text("State") })
-                    OutlinedTextField(value = gstin, onValueChange = { gstin = it }, label = { Text("GSTIN (Optional)") })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("GST Registered: ${if (gstRegistered) "YES" else "NO"}", fontWeight = FontWeight.SemiBold)
+                        Switch(checked = gstRegistered, onCheckedChange = { gstRegistered = it })
+                    }
+                    if (gstRegistered) {
+                        OutlinedTextField(value = gstin, onValueChange = { gstin = it.uppercase() }, label = { Text("GSTIN *") })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = invoicePrefix,
+                            onValueChange = { invoicePrefix = it.uppercase() },
+                            label = { Text("Prefix") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = startingInvoiceNum,
+                            onValueChange = { startingInvoiceNum = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Start #") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.createBusiness(name, stateStr.ifBlank { null }, gstin.ifBlank { null }, null) {
-                        showCreate = false
-                        onSelected()
+                Button(
+                    enabled = name.isNotBlank() && (!gstRegistered || gstin.isNotBlank()),
+                    onClick = {
+                        viewModel.createBusiness(
+                            name = name,
+                            stateStr = stateStr.ifBlank { null },
+                            gstRegistered = gstRegistered,
+                            gstin = if (gstRegistered) gstin.ifBlank { null } else null,
+                            phone = null,
+                            invoicePrefix = invoicePrefix.ifBlank { "BM" },
+                            startingInvoiceNumber = startingInvoiceNum.toIntOrNull() ?: 1
+                        ) {
+                            showCreate = false
+                            onSelected()
+                        }
                     }
-                }) { Text("Create") }
+                ) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } }
         )
@@ -221,9 +278,11 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                     }
                 }
             }
+            item {
+                AdBanner(placement = "dashboard", adsConfig = state.adsConfig)
+            }
         }
 
-        // Bottom Floating Action Bar (matching screenshot layout)
         Row(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -295,20 +354,107 @@ private data class DraftInvoiceRow(
 @Composable
 fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
     val state by viewModel.state.collectAsState()
+    val context = LocalContext.current
+    val bizGstRegistered = state.activeBusiness?.gstRegistered == true
+
+    var savedResult by remember { mutableStateOf<CreatedInvoiceResponseDto?>(null) }
     var selectedCustomerId by remember { mutableStateOf(state.customers.firstOrNull()?.id ?: 0L) }
-    var isGst by remember { mutableStateOf(true) }
+    var customerSearch by remember { mutableStateOf("") }
+    var showNewCustomerDialog by remember { mutableStateOf(false) }
+
+    var isGst by remember(bizGstRegistered) { mutableStateOf(bizGstRegistered) }
     var discountStr by remember { mutableStateOf("0") }
     var paidStr by remember { mutableStateOf("0") }
+    var paymentMethod by remember { mutableStateOf("cash") }
     var showProductPicker by remember { mutableStateOf(false) }
+    var productSearch by remember { mutableStateOf("") }
 
     val rows = remember { mutableStateListOf(DraftInvoiceRow()) }
+
+    val activeGst = bizGstRegistered && isGst
+
+    // Post-Save Screen
+    savedResult?.let { saved ->
+        val inv = saved.invoice
+        val custName = saved.customer?.name ?: inv.customerName ?: "Customer"
+        val custPhone = saved.customer?.phone ?: inv.customerPhone
+        val bal = inv.balanceDue ?: "0.00"
+        val msg = "Hello $custName,\nHere is your bill ${inv.invoiceNumber} from ${state.activeBusiness?.name ?: "BILL MASTER"}.\nTotal: ₹${inv.grandTotal}\nBalance Due: ₹$bal\nThank you!"
+
+        Column(
+            Modifier.fillMaxSize().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(12.dp))
+            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF16A34A), modifier = Modifier.size(64.dp))
+            Text("Bill Saved!", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Invoice #: ${inv.invoiceNumber}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text("Customer: $custName")
+                    Text("Date: ${inv.invoiceDate}")
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Grand Total", fontWeight = FontWeight.Bold)
+                        Text("₹${inv.grandTotal}", fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Paid")
+                        Text("₹${inv.amountPaid ?: "0.00"}")
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Balance Due")
+                        Text("₹$bal", color = if ((bal.toDoubleOrNull() ?: 0.0) > 0) Color(0xFFDC2626) else Color(0xFF16A34A), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Button(
+                onClick = { viewModel.shareInvoicePdfOnWhatsApp(context, inv.id, inv.invoiceNumber, custPhone, msg) },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
+            ) {
+                Text("Share on WhatsApp (PDF)")
+            }
+            OutlinedButton(
+                onClick = { viewModel.shareOrPrintInvoicePdf(context, inv.id, inv.invoiceNumber, false) },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("Download / Share PDF")
+            }
+            OutlinedButton(
+                onClick = { viewModel.shareOrPrintInvoicePdf(context, inv.id, inv.invoiceNumber, true) },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("Print Bill")
+            }
+            Button(
+                onClick = {
+                    savedResult = null
+                    rows.clear()
+                    rows.add(DraftInvoiceRow())
+                    discountStr = "0"
+                    paidStr = "0"
+                    paymentMethod = "cash"
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("+ New Bill")
+            }
+            TextButton(onClick = onDone) {
+                Text("Back to Bills")
+            }
+        }
+        return
+    }
 
     val subtotal = rows.sumOf { row ->
         val q = row.qty.toDoubleOrNull() ?: 0.0
         val r = row.rate.toDoubleOrNull() ?: 0.0
         round2(q * r)
     }
-    val taxTotal = if (isGst) {
+    val taxTotal = if (activeGst) {
         rows.sumOf { row ->
             val q = row.qty.toDoubleOrNull() ?: 0.0
             val r = row.rate.toDoubleOrNull() ?: 0.0
@@ -321,6 +467,12 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
     val amountPaid = (paidStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, grandTotal)
     val balanceDue = round2(grandTotal - amountPaid)
 
+    val filteredCustomers = state.customers.filter {
+        customerSearch.isBlank() ||
+            it.name.contains(customerSearch, ignoreCase = true) ||
+            (it.phone?.contains(customerSearch, ignoreCase = true) == true)
+    }
+
     LazyColumn(
         Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -328,21 +480,36 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Create Bill / Invoice", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (isGst) "GST" else "Non-GST", style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.width(6.dp))
-                    Switch(checked = isGst, onCheckedChange = { isGst = it })
+                if (bizGstRegistered) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (isGst) "GST" else "Non-GST", style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = isGst, onCheckedChange = { isGst = it })
+                    }
                 }
             }
         }
 
-        if (state.customers.isEmpty()) {
-            item { Text("Please add a Party/Customer first in the Parties tab.") }
-        } else {
-            item {
-                Text("Select Customer / Party", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("1. Select Customer", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { showNewCustomerDialog = true }) {
+                    Text("+ New Customer")
+                }
+            }
+            OutlinedTextField(
+                value = customerSearch,
+                onValueChange = { customerSearch = it },
+                placeholder = { Text("Search customer name or phone...") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Spacer(Modifier.height(6.dp))
+            if (state.customers.isEmpty()) {
+                Text("No customers yet. Tap + New Customer above.", style = MaterialTheme.typography.bodySmall)
+            } else {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.customers.forEach { c ->
+                    filteredCustomers.forEach { c ->
                         val active = (if (selectedCustomerId > 0) selectedCustomerId else state.customers.first().id) == c.id
                         FilterChip(
                             selected = active,
@@ -352,13 +519,15 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
                     }
                 }
             }
+        }
 
+        if (state.customers.isNotEmpty()) {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { showProductPicker = true }, modifier = Modifier.weight(1f)) {
-                        Text("+ Pick Saved Item")
+                        Text("+ Select Item")
                     }
-                    OutlinedButton(onClick = { rows.add(DraftInvoiceRow(gstRate = if (isGst) "18" else "0")) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { rows.add(DraftInvoiceRow(gstRate = if (activeGst) "18" else "0")) }, modifier = Modifier.weight(1f)) {
                         Text("+ Custom Item")
                     }
                 }
@@ -367,7 +536,7 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
             itemsIndexed(rows) { idx, row ->
                 val q = row.qty.toDoubleOrNull() ?: 0.0
                 val r = row.rate.toDoubleOrNull() ?: 0.0
-                val g = if (isGst) (row.gstRate.toDoubleOrNull() ?: 0.0) else 0.0
+                val g = if (activeGst) (row.gstRate.toDoubleOrNull() ?: 0.0) else 0.0
                 val lineBase = round2(q * r)
                 val lineTax = round2((lineBase * g) / 100.0)
                 val lineTotal = round2(lineBase + lineTax)
@@ -404,7 +573,7 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
                                 label = { Text("Rate ₹") },
                                 modifier = Modifier.weight(1f)
                             )
-                            if (isGst) {
+                            if (activeGst) {
                                 OutlinedTextField(
                                     value = row.gstRate,
                                     onValueChange = { rows[idx] = row.copy(gstRate = it) },
@@ -428,11 +597,26 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
                     OutlinedTextField(
                         value = paidStr,
                         onValueChange = { paidStr = it },
-                        label = { Text("Paid (₹)") },
+                        label = { Text("Amount Received (₹)") },
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = { paidStr = fmt2(grandTotal) }) {
                         Text("Full Paid")
+                    }
+                }
+            }
+
+            item {
+                Text("Payment Method", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                val methods = listOf("cash", "upi", "bank_transfer", "card", "cheque")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    methods.forEach { m ->
+                        FilterChip(
+                            selected = paymentMethod == m,
+                            onClick = { paymentMethod = m },
+                            label = { Text(m.replace("_", " ").uppercase()) }
+                        )
                     }
                 }
             }
@@ -453,7 +637,7 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
                                 Text("-₹${fmt2(discount)}")
                             }
                         }
-                        if (isGst) {
+                        if (activeGst) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("GST Tax")
                                 Text("₹${fmt2(taxTotal)}")
@@ -473,6 +657,10 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
             }
 
             item {
+                state.error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(6.dp))
+                }
                 val validItems = rows.filter { it.name.isNotBlank() && (it.qty.toDoubleOrNull() ?: 0.0) > 0 }
                 Button(
                     onClick = {
@@ -483,60 +671,84 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
                                 itemName = it.name.trim(),
                                 quantity = it.qty.toDoubleOrNull() ?: 1.0,
                                 rate = it.rate.toDoubleOrNull() ?: 0.0,
-                                gstRate = if (isGst) (it.gstRate.toDoubleOrNull() ?: 0.0) else 0.0
+                                gstRate = if (activeGst) (it.gstRate.toDoubleOrNull() ?: 0.0) else 0.0
                             )
                         }
                         viewModel.createInvoice(
                             customerId = cid,
-                            type = if (isGst) "gst_invoice" else "non_gst_invoice",
+                            type = if (activeGst) "gst_invoice" else "non_gst_invoice",
+                            isGst = activeGst,
                             date = LocalDate.now().toString(),
                             discountType = "flat",
                             discountValue = discount,
                             paid = amountPaid,
-                            items = itemsPayload,
-                            onDone = onDone
-                        )
+                            paymentMethod = paymentMethod,
+                            items = itemsPayload
+                        ) { created ->
+                            if (created != null) {
+                                savedResult = created
+                            } else {
+                                onDone()
+                            }
+                        }
                     },
-                    enabled = validItems.isNotEmpty(),
+                    enabled = !state.loading && validItems.isNotEmpty(),
                     modifier = Modifier.fillMaxWidth().height(50.dp)
                 ) {
-                    Text("Save Bill (₹${fmt2(grandTotal)})")
+                    Text(if (state.loading) "Saving..." else "Save Bill (₹${fmt2(grandTotal)})")
                 }
             }
         }
     }
 
     if (showProductPicker) {
+        val filteredProducts = state.products.filter {
+            productSearch.isBlank() ||
+                it.name.contains(productSearch, ignoreCase = true) ||
+                (it.sku?.contains(productSearch, ignoreCase = true) == true)
+        }
         AlertDialog(
             onDismissRequest = { showProductPicker = false },
-            title = { Text("Pick Saved Item") },
+            title = { Text("Select Item") },
             text = {
-                LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (state.products.isEmpty()) {
-                        item { Text("No saved products yet. Add items in the Items tab.") }
-                    } else {
-                        items(state.products) { p ->
-                            Card(Modifier.fillMaxWidth().clickable {
-                                val newRow = DraftInvoiceRow(
-                                    productId = p.id,
-                                    name = p.name,
-                                    qty = "1",
-                                    rate = p.sellingPrice,
-                                    gstRate = if (isGst) p.gstRate else "0"
-                                )
-                                if (rows.size == 1 && rows[0].name.isBlank()) {
-                                    rows[0] = newRow
-                                } else {
-                                    rows.add(newRow)
-                                }
-                                showProductPicker = false
-                            }) {
-                                Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Column {
-                                        Text(p.name, fontWeight = FontWeight.Bold)
-                                        Text("Stock: ${p.currentStock} ${p.unit} • GST ${p.gstRate}%", style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = productSearch,
+                        onValueChange = { productSearch = it },
+                        placeholder = { Text("Search items...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (filteredProducts.isEmpty()) {
+                            item { Text("No matching items found.") }
+                        } else {
+                            items(filteredProducts) { p ->
+                                Card(Modifier.fillMaxWidth().clickable {
+                                    val newRow = DraftInvoiceRow(
+                                        productId = p.id,
+                                        name = p.name,
+                                        qty = "1",
+                                        rate = p.sellingPrice,
+                                        gstRate = if (activeGst) p.gstRate else "0"
+                                    )
+                                    if (rows.size == 1 && rows[0].name.isBlank()) {
+                                        rows[0] = newRow
+                                    } else {
+                                        rows.add(newRow)
                                     }
-                                    Text("₹${p.sellingPrice}", fontWeight = FontWeight.Bold)
+                                    showProductPicker = false
+                                }) {
+                                    Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Column {
+                                            Text(p.name, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "Stock: ${p.currentStock} ${p.unit}" + if (activeGst) " • GST ${p.gstRate}%" else "",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                        Text("₹${p.sellingPrice}", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -546,6 +758,55 @@ fun CreateInvoiceScreen(viewModel: MainViewModel, onDone: () -> Unit) {
             confirmButton = { TextButton(onClick = { showProductPicker = false }) { Text("Close") } }
         )
     }
+
+    if (showNewCustomerDialog) {
+        CustomerFormDialog(
+            title = "New Customer",
+            initialName = "",
+            initialPhone = "",
+            initialAddress = "",
+            onDismiss = { showNewCustomerDialog = false },
+            onSave = { n, p, a ->
+                viewModel.createCustomer(n, p, a) { created ->
+                    selectedCustomerId = created.id
+                }
+                showNewCustomerDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CustomerFormDialog(
+    title: String,
+    initialName: String,
+    initialPhone: String,
+    initialAddress: String,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String) -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var phone by remember { mutableStateOf(initialPhone) }
+    var address by remember { mutableStateOf(initialAddress) }
+    val valid = name.isNotBlank() && phone.filter { it.isDigit() }.length >= 7 && address.isNotBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone Number *") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address *") }, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(enabled = valid, onClick = { onSave(name.trim(), phone.trim(), address.trim()) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -588,10 +849,10 @@ fun InvoiceHistoryScreen(viewModel: MainViewModel, onCreateNew: () -> Unit) {
                                 onClick = {
                                     val bal = inv.balanceDue ?: "0.00"
                                     val msg = "Hello ${inv.customerName ?: ""},\nInvoice: ${inv.invoiceNumber}\nDate: ${inv.invoiceDate}\nTotal: ₹${inv.grandTotal}\nBalance Due: ₹$bal\nFrom: ${state.activeBusiness?.name ?: "BILL MASTER"}"
-                                    viewModel.shareOnWhatsApp(context, inv.customerPhone, msg)
+                                    viewModel.shareInvoicePdfOnWhatsApp(context, inv.id, inv.invoiceNumber, inv.customerPhone, msg)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
-                            ) { Text("WhatsApp") }
+                            ) { Text("WhatsApp PDF") }
                             OutlinedButton(onClick = { viewModel.shareOrPrintInvoicePdf(context, inv.id, inv.invoiceNumber, false) }) { Text("Share PDF") }
                             OutlinedButton(onClick = { viewModel.shareOrPrintInvoicePdf(context, inv.id, inv.invoiceNumber, true) }) { Text("Print PDF") }
                         }
@@ -603,29 +864,26 @@ fun InvoiceHistoryScreen(viewModel: MainViewModel, onCreateNew: () -> Unit) {
 }
 
 @Composable
-fun CustomerListScreen(viewModel: MainViewModel) {
+fun CustomerListScreen(viewModel: MainViewModel, onOpenCustomer: (Long) -> Unit) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var onlyToCollect by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
-    var stateStr by remember { mutableStateOf("") }
+    var editTarget by remember { mutableStateOf<CustomerDto?>(null) }
+    var deleteTarget by remember { mutableStateOf<CustomerDto?>(null) }
 
-    val contactPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri ->
-        if (uri != null) {
-            readContactFromUri(context, uri)?.let { (cName, cPhone) ->
-                name = cName
-                phone = cPhone
-                showAdd = true
-            }
-        }
+    var showContactsDialog by remember { mutableStateOf(false) }
+    var phoneContacts by remember { mutableStateOf<List<PhoneContactEntry>>(emptyList()) }
+
+    val existingPhones = remember(state.customers) {
+        state.customers.mapNotNull { normalizePhoneDigits(it.phone).takeIf { p -> p.length >= 7 } }.toSet()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            contactPickerLauncher.launch(null)
+            phoneContacts = readAllPhoneContacts(context)
+            showContactsDialog = true
         }
     }
 
@@ -640,24 +898,25 @@ fun CustomerListScreen(viewModel: MainViewModel) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Parties", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Customers", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = {
                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
-                        contactPickerLauncher.launch(null)
+                        phoneContacts = readAllPhoneContacts(context)
+                        showContactsDialog = true
                     } else {
                         permissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     }
                 }) {
                     Icon(Icons.Default.Contacts, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text("Import Contact")
+                    Text("Import from Contacts")
                 }
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search party name or phone...") },
+                placeholder = { Text("Search name or phone...") },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
@@ -666,28 +925,47 @@ fun CustomerListScreen(viewModel: MainViewModel) {
                 FilterChip(selected = onlyToCollect, onClick = { onlyToCollect = true }, label = { Text("To Collect") })
             }
             Spacer(Modifier.height(8.dp))
-            LazyColumn(contentPadding = PaddingValues(bottom = 72.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(filtered) { c ->
                     val bal = c.outstandingBalance?.toDoubleOrNull() ?: 0.0
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(14.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(c.name, fontWeight = FontWeight.Bold)
-                                Text("Customer • ${c.phone ?: "No phone"}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("₹${c.outstandingBalance ?: "0.00"}", fontWeight = FontWeight.Bold)
-                                if (bal > 0) {
-                                    TextButton(onClick = {
-                                        val msg = "Hello ${c.name},\nFriendly reminder from ${state.activeBusiness?.name ?: "BILL MASTER"}: Your pending balance is ₹${c.outstandingBalance}.\nThank you!"
-                                        viewModel.shareOnWhatsApp(context, c.phone, msg)
-                                    }) {
-                                        Text("Send Reminder", color = Color(0xFF16A34A))
+                    Card(
+                        modifier = Modifier.fillMaxWidth().clickable { onOpenCustomer(c.id) }
+                    ) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(c.name, fontWeight = FontWeight.Bold)
+                                    Text("${c.phone ?: "No phone"} • ${c.address ?: ""}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("₹${c.outstandingBalance ?: "0.00"}", fontWeight = FontWeight.Bold)
+                                    Row {
+                                        IconButton(onClick = { editTarget = c }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit")
+                                        }
+                                        IconButton(onClick = { deleteTarget = c }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                                        }
                                     }
+                                }
+                            }
+                            if (bal > 0) {
+                                TextButton(onClick = {
+                                    val msg = "Hello ${c.name},\nFriendly reminder from ${state.activeBusiness?.name ?: "BILL MASTER"}: Your pending balance is ₹${c.outstandingBalance}.\nThank you!"
+                                    viewModel.shareOnWhatsApp(context, c.phone, msg)
+                                }) {
+                                    Text("Send Reminder", color = Color(0xFF16A34A))
                                 }
                             }
                         }
                     }
+                }
+                item {
+                    AdBanner(placement = "customers", adsConfig = state.adsConfig)
                 }
             }
         }
@@ -696,30 +974,153 @@ fun CustomerListScreen(viewModel: MainViewModel) {
             onClick = { showAdd = true },
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).height(48.dp)
         ) {
-            Text("+ Create Party")
+            Text("+ Add Customer")
         }
     }
 
     if (showAdd) {
+        CustomerFormDialog(
+            title = "Add Customer",
+            initialName = "",
+            initialPhone = "",
+            initialAddress = "",
+            onDismiss = { showAdd = false },
+            onSave = { n, p, a ->
+                viewModel.createCustomer(n, p, a)
+                showAdd = false
+            }
+        )
+    }
+
+    editTarget?.let { c ->
+        CustomerFormDialog(
+            title = "Edit Customer",
+            initialName = c.name,
+            initialPhone = c.phone ?: "",
+            initialAddress = c.address ?: "",
+            onDismiss = { editTarget = null },
+            onSave = { n, p, a ->
+                viewModel.updateCustomer(c.id, n, p, a)
+                editTarget = null
+            }
+        )
+    }
+
+    deleteTarget?.let { c ->
         AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Create Party / Customer") },
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete Customer") },
+            text = { Text("Delete ${c.name}? Customers with existing bills or payments cannot be deleted.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCustomer(c.id)
+                        deleteTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showContactsDialog) {
+        var contactQuery by remember { mutableStateOf("") }
+        var contactsState by remember(phoneContacts) { mutableStateOf(phoneContacts) }
+        var editingContactIdx by remember { mutableStateOf<Int?>(null) }
+
+        val visibleContacts = contactsState.mapIndexed { index, entry -> index to entry }
+            .filter { (_, entry) ->
+                contactQuery.isBlank() ||
+                    entry.name.contains(contactQuery, ignoreCase = true) ||
+                    entry.phone.contains(contactQuery, ignoreCase = true)
+            }
+        val selectedContacts = contactsState.filter { it.selected }
+
+        AlertDialog(
+            onDismissRequest = { showContactsDialog = false },
+            title = { Text("Import from Contacts (${selectedContacts.size} selected)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name *") })
-                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone (for WhatsApp)") })
-                    OutlinedTextField(value = stateStr, onValueChange = { stateStr = it }, label = { Text("State (Optional)") })
+                    OutlinedTextField(
+                        value = contactQuery,
+                        onValueChange = { contactQuery = it },
+                        placeholder = { Text("Search contacts...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    if (contactsState.isEmpty()) {
+                        Text("No contacts with phone numbers found on this device.")
+                    } else {
+                        LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(visibleContacts, key = { it.second.id }) { (origIdx, entry) ->
+                                val isDuplicate = normalizePhoneDigits(entry.phone) in existingPhones
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(
+                                                checked = entry.selected,
+                                                onCheckedChange = { checked ->
+                                                    contactsState = contactsState.toMutableList().also {
+                                                        it[origIdx] = entry.copy(selected = checked)
+                                                    }
+                                                }
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(entry.name, fontWeight = FontWeight.Bold)
+                                                Text(entry.phone, style = MaterialTheme.typography.bodySmall)
+                                                if (isDuplicate) {
+                                                    Text("Already exists (duplicate phone)", color = Color(0xFFD97706), style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                            IconButton(onClick = {
+                                                editingContactIdx = if (editingContactIdx == origIdx) null else origIdx
+                                            }) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit contact")
+                                            }
+                                        }
+                                        if (editingContactIdx == origIdx) {
+                                            OutlinedTextField(
+                                                value = entry.name,
+                                                onValueChange = { v ->
+                                                    contactsState = contactsState.toMutableList().also {
+                                                        it[origIdx] = entry.copy(name = v)
+                                                    }
+                                                },
+                                                label = { Text("Name") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            OutlinedTextField(
+                                                value = entry.phone,
+                                                onValueChange = { v ->
+                                                    contactsState = contactsState.toMutableList().also {
+                                                        it[origIdx] = entry.copy(phone = v)
+                                                    }
+                                                },
+                                                label = { Text("Phone") },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    if (name.isNotBlank()) {
-                        viewModel.createCustomer(name, phone.ifBlank { null }, stateStr.ifBlank { null }, null)
-                        showAdd = false; name = ""; phone = ""; stateStr = ""
+                Button(
+                    enabled = selectedContacts.isNotEmpty() && !state.loading,
+                    onClick = {
+                        val payload = selectedContacts.map { ContactImportItem(name = it.name.trim(), phone = it.phone.trim(), address = "") }
+                        viewModel.importContacts(payload) {
+                            showContactsDialog = false
+                        }
                     }
-                }) { Text("Save") }
+                ) { Text("Import (${selectedContacts.size})") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { showContactsDialog = false }) { Text("Cancel") } }
         )
     }
 }
@@ -757,7 +1158,11 @@ fun ProductListScreen(viewModel: MainViewModel) {
                 FilterChip(selected = lowStockOnly, onClick = { lowStockOnly = !lowStockOnly }, label = { Text("Low Stock") })
             }
             Spacer(Modifier.height(8.dp))
-            LazyColumn(contentPadding = PaddingValues(bottom = 72.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(filtered) { p ->
                     Card(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(14.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -775,6 +1180,9 @@ fun ProductListScreen(viewModel: MainViewModel) {
                             }
                         }
                     }
+                }
+                item {
+                    AdBanner(placement = "items", adsConfig = state.adsConfig)
                 }
             }
         }
@@ -910,51 +1318,89 @@ fun ReportsScreen(viewModel: MainViewModel) {
                 Text("Actual Net Profit: ₹${pnl?.actualNetProfit ?: "0.00"}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
         }
+        Spacer(Modifier.weight(1f))
+        AdBanner(placement = "reports", adsConfig = state.adsConfig)
     }
 }
 
 @Composable
-fun SettingsScreen(viewModel: MainViewModel, onSwitchBusiness: () -> Unit, onSubscription: () -> Unit, onLogout: () -> Unit) {
+fun SettingsScreen(viewModel: MainViewModel, onSwitchBusiness: () -> Unit, onLogout: () -> Unit) {
     val state by viewModel.state.collectAsState()
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("Active Business: ${state.activeBusiness?.name ?: "None"}", fontWeight = FontWeight.Bold)
-                Text("Logged in as: ${state.user?.email ?: ""}", style = MaterialTheme.typography.bodySmall)
-            }
+    val biz = state.activeBusiness
+
+    var bizName by remember(biz?.id) { mutableStateOf(biz?.name ?: "") }
+    var bizState by remember(biz?.id) { mutableStateOf(biz?.state ?: "") }
+    var gstRegistered by remember(biz?.id) { mutableStateOf(biz?.gstRegistered ?: false) }
+    var gstin by remember(biz?.id) { mutableStateOf(biz?.gstin ?: "") }
+    var invoicePrefix by remember(biz?.id) { mutableStateOf(biz?.invoicePrefix ?: "BM") }
+    var startingNumber by remember(biz?.id) { mutableStateOf((biz?.startingInvoiceNumber ?: 1).toString()) }
+
+    LazyColumn(
+        Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
-        Button(onClick = onSwitchBusiness, modifier = Modifier.fillMaxWidth()) { Text("Switch Business") }
-        OutlinedButton(onClick = onSubscription, modifier = Modifier.fillMaxWidth()) { Text("Subscription & Plans") }
-        OutlinedButton(onClick = { viewModel.logout(onLogout) }, modifier = Modifier.fillMaxWidth()) { Text("Sign Out") }
-    }
-}
-
-@Composable
-fun SubscriptionScreen(viewModel: MainViewModel) {
-    val state by viewModel.state.collectAsState()
-    var ref by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("Subscription Plans", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Current Plan: ${state.activePlan?.name ?: "Free"}", style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(value = ref, onValueChange = { ref = it }, label = { Text("UPI/Bank Payment Reference (for upgrade)") }, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.plans) { plan ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("${plan.name} — ₹${plan.priceMonthly}/mo", fontWeight = FontWeight.Bold)
-                        Text("Businesses: ${plan.maxBusinesses} | Invoices/mo: ${plan.maxInvoicesPerMonth} | Products: ${plan.maxProducts}", style = MaterialTheme.typography.bodySmall)
-                        if (plan.slug != "free") {
-                            Spacer(Modifier.height(6.dp))
-                            Button(onClick = { viewModel.requestUpgrade(plan.id, "monthly", ref.ifBlank { "UPI-PENDING" }) }) {
-                                Text("Request Upgrade")
-                            }
-                        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Business Settings", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text("Logged in as: ${state.user?.email ?: ""}", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = bizName, onValueChange = { bizName = it }, label = { Text("Business Name") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bizState, onValueChange = { bizState = it }, label = { Text("State") }, modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("GST Registered: ${if (gstRegistered) "YES" else "NO"}", fontWeight = FontWeight.SemiBold)
+                        Switch(checked = gstRegistered, onCheckedChange = { gstRegistered = it })
                     }
+                    if (gstRegistered) {
+                        OutlinedTextField(value = gstin, onValueChange = { gstin = it.uppercase() }, label = { Text("GSTIN") }, modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = invoicePrefix,
+                            onValueChange = { invoicePrefix = it.uppercase() },
+                            label = { Text("Invoice Prefix") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = startingNumber,
+                            onValueChange = { startingNumber = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Starting Invoice #") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Button(
+                        enabled = biz != null && bizName.isNotBlank() && (!gstRegistered || gstin.isNotBlank()),
+                        onClick = {
+                            if (biz != null) {
+                                viewModel.updateBusinessSettings(
+                                    businessId = biz.id,
+                                    name = bizName,
+                                    stateStr = bizState.ifBlank { null },
+                                    gstRegistered = gstRegistered,
+                                    gstin = if (gstRegistered) gstin.ifBlank { null } else null,
+                                    phone = biz.phone,
+                                    address = biz.address,
+                                    invoicePrefix = invoicePrefix.ifBlank { "BM" },
+                                    startingInvoiceNumber = startingNumber.toIntOrNull() ?: 1
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save Business Settings") }
                 }
             }
+        }
+        item {
+            state.message?.let { Text(it, color = Color(0xFF16A34A), style = MaterialTheme.typography.bodySmall) }
+            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+        item {
+            Button(onClick = onSwitchBusiness, modifier = Modifier.fillMaxWidth()) { Text("Switch Business") }
+        }
+        item {
+            OutlinedButton(onClick = { viewModel.logout(onLogout) }, modifier = Modifier.fillMaxWidth()) { Text("Sign Out") }
         }
     }
 }

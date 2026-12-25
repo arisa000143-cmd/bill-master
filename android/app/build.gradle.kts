@@ -67,5 +67,8 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     kapt("androidx.room:room-compiler:2.6.1")
 
+    // AdMob
+    implementation("com.google.android.gms:play-services-ads:23.6.0")
+
     testImplementation("junit:junit:4.13.2")
 }

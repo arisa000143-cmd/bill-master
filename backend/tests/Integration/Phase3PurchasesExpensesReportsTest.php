@@ -42,6 +42,8 @@ final class Phase3PurchasesExpensesReportsTest extends TestCase
         $biz = $this->callApi('POST', '/api/v1/businesses', [
             'name' => 'Verma Wholesale',
             'state' => 'Karnataka',
+            'gst_registered' => true,
+            'gstin' => '29AAPFU0939F1ZV',
         ], ['authorization' => 'Bearer ' . $this->token]);
         $this->businessId = (string) $biz['body']['data']['id'];
     }
@@ -92,7 +94,12 @@ final class Phase3PurchasesExpensesReportsTest extends TestCase
         $this->assertEquals(10.0, (float) $prods['body']['data'][0]['current_stock']);
 
         // 3. Create customer & sell 5 units @ 700 + 18% GST = 3500 + 630 = 4130
-        $cust = $this->callApi('POST', '/api/v1/customers', ['name' => 'Retail Buyer', 'state' => 'Karnataka'], $h);
+        $cust = $this->callApi('POST', '/api/v1/customers', [
+            'name' => 'Retail Buyer',
+            'phone' => '9123456780',
+            'address' => 'MG Road, Bengaluru',
+            'state' => 'Karnataka',
+        ], $h);
         $custId = (int) $cust['body']['data']['id'];
 
         $inv = $this->callApi('POST', '/api/v1/invoices', [

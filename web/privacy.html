@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#2563eb">
+  <title>Privacy &amp; Ad Policy — BILL MASTER</title>
+  <link rel="icon" href="/assets/icons/favicon.ico" type="image/x-icon">
+  <link rel="apple-touch-icon" href="/assets/icons/icon-180.png">
+  <link rel="stylesheet" href="/assets/css/styles.css">
+  <style>
+    .privacy-shell { max-width: 860px; margin: 32px auto; padding: 0 16px 48px; }
+    .privacy-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; flex-wrap: wrap; }
+    .privacy-brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--text); }
+    .privacy-section { margin-bottom: 20px; }
+    .privacy-section h2 { margin: 0 0 10px; font-size: 18px; }
+    .privacy-section p, .privacy-section li { color: var(--text-muted); line-height: 1.6; font-size: 14px; }
+    .consent-banner {
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      width: calc(100% - 32px); max-width: 720px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22); z-index: 1600;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    }
+    .ad-slot-public { margin-top: 20px; padding: 16px; border: 1px dashed var(--border); border-radius: 12px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="privacy-shell">
+    <div class="privacy-header">
+      <a href="/" class="privacy-brand">
+        <img src="/assets/icons/bill-master-logo-512.png" alt="BILL MASTER" class="brand-logo">
+        <div>
+          <h1 style="margin:0;font-size:20px;">BILL MASTER</h1>
+          <p class="tagline">Smart Billing. Simple Business.</p>
+        </div>
+      </a>
+      <a href="/" class="btn btn-outline btn-sm" style="text-decoration:none;">&larr; Back to App</a>
+    </div>
+
+    <div class="card privacy-section">
+      <h2>Privacy Policy &amp; Data Protection</h2>
+      <p>BILL MASTER is designed to keep your business, customer, and invoice records private and secure. All core billing, customer ledger, inventory, and reporting features are provided free of charge.</p>
+      <ul>
+        <li><strong>Strict No-PII Ad Policy:</strong> No customer names, phone numbers, addresses, invoice amounts, GSTINs, or financial records are ever shared with or transmitted to any advertising network.</li>
+        <li><strong>Private Workspace Isolation:</strong> Authenticated billing dashboards, invoice creation screens, and customer ledgers never load third-party ad scripts like Google AdSense.</li>
+        <li><strong>Local &amp; Encrypted Storage:</strong> Authentication tokens are stored securely on your device, and offline service workers explicitly exclude all <code>/api/</code> and customer/invoice endpoints from caching.</li>
+      </ul>
+    </div>
+
+    <div class="card privacy-section">
+      <h2>Advertising &amp; Consent Choices</h2>
+      <p>To keep BILL MASTER free for everyone, non-intrusive advertisements may be displayed on the Android app (via Google AdMob) or on public informational pages (via Google AdSense, only when enabled by the platform administrator).</p>
+      <ul>
+        <li><strong>Google AdSense (Public Pages Only):</strong> May use cookies or device identifiers on public pages when enabled and consented.</li>
+        <li><strong>Google AdMob (Android App):</strong> Banner ads may appear on designated app screens using only standard ad SDK signals, never your business or customer data.</li>
+        <li><strong>Manage Consent:</strong> You can update your public web ad consent preference at any time below.</li>
+      </ul>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
+        <button id="resetConsentBtn" class="btn btn-outline btn-sm" type="button">Reset Ad Consent Preference</button>
+        <span id="consentStatusBadge" class="badge badge-success">Checking...</span>
+      </div>
+    </div>
+
+    <div id="publicAdContainer" class="ad-slot-public hidden">
+      <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px;">Public Advertisement</div>
+      <ins id="publicAdSlot" class="adsbygoogle" style="display:block" data-ad-format="auto" data-full-width-responsive="true"></ins>
+    </div>
+  </div>
+
+  <div id="adConsentBanner" class="consent-banner hidden">
+    <div style="flex:1;min-width:240px;">
+      <strong style="font-size:14px;">Ad &amp; Privacy Consent</strong>
+      <p style="margin:4px 0 0;font-size:12px;color:var(--text-muted);">We never share billing or customer data with ad networks. Choose whether to allow cookies for public-page ads.</p>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button id="consentDeclineBtn" class="btn btn-outline btn-sm" type="button">Essential Only</button>
+      <button id="consentAcceptBtn" class="btn btn-primary btn-sm" type="button">Accept Ads</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const CONSENT_KEY = 'bm_public_ad_consent';
+      const statusBadge = document.getElementById('consentStatusBadge');
+      const banner = document.getElementById('adConsentBanner');
+      const adContainer = document.getElementById('publicAdContainer');
+      const adSlot = document.getElementById('publicAdSlot');
+
+      function updateBadge() {
+        const val = localStorage.getItem(CONSENT_KEY);
+        if (val === 'accepted') {
+          statusBadge.textContent = 'Consent: Accepted';
+          statusBadge.className = 'badge badge-success';
+        } else if (val === 'declined') {
+          statusBadge.textContent = 'Consent: Essential Only';
+          statusBadge.className = 'badge badge-warning';
+        } else {
+          statusBadge.textContent = 'Consent: Not Set';
+          statusBadge.className = 'badge badge-warning';
+        }
+      }
+
+      function loadPublicAdSense(clientId) {
+        if (!clientId || document.getElementById('bmAdSenseScript')) return;
+        adContainer.classList.remove('hidden');
+        adSlot.setAttribute('data-ad-client', clientId);
+        const s = document.createElement('script');
+        s.id = 'bmAdSenseScript';
+        s.async = true;
+        s.crossOrigin = 'anonymous';
+        s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(clientId)}`;
+        s.onload = () => {
+          try { (window.adsbygoogle = window.adsbygoogle || []).push({}); } catch {}
+          fetch('/api/v1/ads/event', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ platform: 'web', placement: 'public_web', event_type: 'impression' })
+          }).catch(() => {});
+        };
+        document.head.appendChild(s);
+      }
+
+      async function initPublicAds() {
+        updateBadge();
+        try {
+          const res = await fetch('/api/v1/ads/config');
+          const json = await res.json();
+          const cfg = json && json.data ? json.data : {};
+          if (!cfg.adsense_enabled || !cfg.adsense_client_id) return;
+
+          const saved = localStorage.getItem(CONSENT_KEY);
+          if (cfg.consent_required && !saved) {
+            banner.classList.remove('hidden');
+            document.getElementById('consentAcceptBtn').onclick = () => {
+              localStorage.setItem(CONSENT_KEY, 'accepted');
+              banner.classList.add('hidden');
+              updateBadge();
+              loadPublicAdSense(cfg.adsense_client_id);
+            };
+            document.getElementById('consentDeclineBtn').onclick = () => {
+              localStorage.setItem(CONSENT_KEY, 'declined');
+              banner.classList.add('hidden');
+              updateBadge();
+            };
+            return;
+          }
+          if (!cfg.consent_required || saved === 'accepted') {
+            loadPublicAdSense(cfg.adsense_client_id);
+          }
+        } catch {}
+      }
+
+      document.getElementById('resetConsentBtn').addEventListener('click', () => {
+        localStorage.removeItem(CONSENT_KEY);
+        updateBadge();
+        initPublicAds();
+      });
+
+      initPublicAds();
+    })();
+  </script>
+</body>
+</html>

@@ -1,13 +1,18 @@
-const CACHE_NAME = 'bill-master-static-v1';
+const CACHE_NAME = 'bill-master-static-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/offline.html',
+  '/privacy.html',
   '/manifest.json',
   '/assets/css/styles.css',
   '/assets/js/api.js',
   '/assets/js/app.js',
-  '/assets/icons/icon.svg'
+  '/assets/icons/favicon.ico',
+  '/assets/icons/icon-180.png',
+  '/assets/icons/icon-192.png',
+  '/assets/icons/icon-512.png',
+  '/assets/icons/bill-master-logo-512.png'
 ];
 
 self.addEventListener('install', (event) => {

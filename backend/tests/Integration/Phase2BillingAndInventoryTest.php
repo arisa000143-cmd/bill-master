@@ -43,6 +43,8 @@ final class Phase2BillingAndInventoryTest extends TestCase
         $biz = $this->callApi('POST', '/api/v1/businesses', [
             'name' => 'Patel Electronics',
             'state' => 'Gujarat',
+            'gst_registered' => true,
+            'gstin' => '24AAPFU0939F1ZV',
             'invoice_prefix' => 'PE',
         ], ['authorization' => 'Bearer ' . $this->token]);
         $this->businessId = (string) $biz['body']['data']['id'];
@@ -81,10 +83,11 @@ final class Phase2BillingAndInventoryTest extends TestCase
         $this->assertSame(201, $prod['status']);
         $prodId = (int) $prod['body']['data']['id'];
 
-        // Create intra-state customer (Gujarat)
+        // Create intra-state customer (Gujarat) with 3 mandatory fields
         $cust = $this->callApi('POST', '/api/v1/customers', [
             'name' => 'Mehta Corp',
             'phone' => '9988776655',
+            'address' => '12 CG Road, Ahmedabad',
             'state' => 'Gujarat',
         ], $h);
         $this->assertSame(201, $cust['status']);
@@ -109,7 +112,7 @@ final class Phase2BillingAndInventoryTest extends TestCase
 
         $this->assertSame(201, $inv['status']);
         $invoice = $inv['body']['data']['invoice'];
-        $this->assertSame('PE-00001', $invoice['invoice_number']);
+        $this->assertSame('PE-000001', $invoice['invoice_number']);
         $this->assertEquals(20000.00, (float) $invoice['subtotal']);
         $this->assertEquals(1800.00, (float) $invoice['cgst_amount']);
         $this->assertEquals(1800.00, (float) $invoice['sgst_amount']);

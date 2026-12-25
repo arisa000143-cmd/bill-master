@@ -52,14 +52,12 @@ final class Phase4AdminAndSubscriptionsTest extends TestCase
         $deniedAdmin = $this->callApi('GET', '/api/v1/admin/stats', [], ['authorization' => 'Bearer ' . $userToken]);
         $this->assertSame(403, $deniedAdmin['status']);
 
-        // Create 1st business (allowed on Free)
+        // Create 1st and 2nd business (all BILL MASTER features are free)
         $b1 = $this->callApi('POST', '/api/v1/businesses', ['name' => 'Biz 1'], ['authorization' => 'Bearer ' . $userToken]);
         $this->assertSame(201, $b1['status']);
 
-        // 2nd business blocked on Free
         $b2 = $this->callApi('POST', '/api/v1/businesses', ['name' => 'Biz 2'], ['authorization' => 'Bearer ' . $userToken]);
-        $this->assertSame(403, $b2['status']);
-        $this->assertSame('plan_limit_reached', $b2['body']['error']['code']);
+        $this->assertSame(201, $b2['status']);
 
         // Fetch plans and request upgrade to Pro
         $plans = $this->callApi('GET', '/api/v1/subscriptions/plans');
