@@ -27,7 +27,7 @@ final class ReportController
         $monthExpenses = $this->scalar($pdo, 'SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE business_id = :bid AND expense_date >= :d', ['bid' => $bid, 'd' => $monthStart]);
 
         $recentStmt = $pdo->prepare('
-            SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_date, i.grand_total, i.payment_status, c.name AS customer_name
+            SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_date, i.grand_total, i.balance_due, i.payment_status, i.customer_id, c.name AS customer_name, c.phone AS customer_phone
             FROM invoices i
             INNER JOIN customers c ON c.id = i.customer_id
             WHERE i.business_id = :bid

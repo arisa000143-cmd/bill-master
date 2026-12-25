@@ -231,16 +231,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createInvoice(customerId: Long, type: String, date: String, paid: Double, items: List<InvoiceItemInput>, onDone: () -> Unit) {
+    fun createInvoice(
+        customerId: Long,
+        type: String,
+        date: String,
+        discountType: String,
+        discountValue: Double,
+        paid: Double,
+        items: List<InvoiceItemInput>,
+        onDone: () -> Unit
+    ) {
         viewModelScope.launch {
             try {
-                RetrofitClient.api.createInvoice(CreateInvoiceRequest(customerId, type, date, paid, items))
+                RetrofitClient.api.createInvoice(
+                    CreateInvoiceRequest(customerId, type, date, discountType, discountValue, paid, items)
+                )
                 _state.value = _state.value.copy(message = "Invoice created")
                 refreshBusinessData()
                 onDone()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(error = e.message)
             }
+        }
+    }
+
+    fun recordPayment(partyId: Long, invoiceId: Long?, amount: Double, method: String = "upi") {
+        viewModelScope.launch {
+            try {
+                RetrofitClient.api.createPayment(
+                    CreatePaymentRequest(
+                        paymentDirection = "in",
+                        partyType = "customer",
+                        partyId = partyId,
+                        invoiceId = invoiceId,
+                        amount = amount,
+                        paymentDate = java.time.LocalDate.now().toString(),
+                        paymentMethod = method
+                    )
+                )
+                _state.value = _state.value.copy(message = "Payment recorded")
+                refreshBusinessData()
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(error = e.message)
+            }
+        }
+    }
+
+    fun shareOnWhatsApp(context: Context, rawPhone: String?, message: String) {
+        val digits = rawPhone?.filter { it.isDigit() } ?: ""
+        val waPhone = when {
+            digits.length == 10 -> "91$digits"
+            digits.length > 10 -> digits
+            else -> ""
+        }
+        try {
+            if (waPhone.isNotEmpty()) {
+                val url = "https://wa.me/$waPhone?text=" + android.net.Uri.encode(message)
+                val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                context.startActivity(intent)
+            } else {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                    setPackage("com.whatsapp")
+                }
+                try {
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, message)
+                    }, "Share Bill"))
+                }
+            }
+        } catch (e: Exception) {
+            _state.value = _state.value.copy(error = e.message ?: "Could not open WhatsApp")
         }
     }
 

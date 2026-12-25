@@ -68,6 +68,9 @@ interface BillMasterApi {
     @POST("expenses")
     suspend fun createExpense(@Body body: CreateExpenseRequest): ApiResponse<ExpenseDto>
 
+    @POST("payments")
+    suspend fun createPayment(@Body body: CreatePaymentRequest): ApiResponse<Any>
+
     @GET("subscriptions/plans")
     suspend fun getPlans(): ApiResponse<List<PlanDto>>
 

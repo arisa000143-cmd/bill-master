@@ -66,7 +66,9 @@ data class InvoiceSummaryDto(
     @SerializedName("grand_total") val grandTotal: String,
     @SerializedName("balance_due") val balanceDue: String?,
     @SerializedName("payment_status") val paymentStatus: String,
-    @SerializedName("customer_name") val customerName: String?
+    @SerializedName("customer_id") val customerId: Long?,
+    @SerializedName("customer_name") val customerName: String?,
+    @SerializedName("customer_phone") val customerPhone: String?
 )
 
 data class CustomerDto(
@@ -146,7 +148,18 @@ data class CreateInvoiceRequest(
     @SerializedName("customer_id") val customerId: Long,
     @SerializedName("invoice_type") val invoiceType: String,
     @SerializedName("invoice_date") val invoiceDate: String,
+    @SerializedName("discount_type") val discountType: String = "flat",
+    @SerializedName("discount_value") val discountValue: Double = 0.0,
     @SerializedName("amount_paid") val amountPaid: Double,
     val items: List<InvoiceItemInput>
+)
+data class CreatePaymentRequest(
+    @SerializedName("payment_direction") val paymentDirection: String = "in",
+    @SerializedName("party_type") val partyType: String = "customer",
+    @SerializedName("party_id") val partyId: Long,
+    @SerializedName("invoice_id") val invoiceId: Long?,
+    val amount: Double,
+    @SerializedName("payment_date") val paymentDate: String,
+    @SerializedName("payment_method") val paymentMethod: String = "upi"
 )
 data class UpgradeRequest(@SerializedName("plan_id") val planId: Long, @SerializedName("billing_cycle") val billingCycle: String, @SerializedName("payment_method") val paymentMethod: String, @SerializedName("payment_reference") val paymentReference: String)
