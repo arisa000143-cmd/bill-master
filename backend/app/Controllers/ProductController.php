@@ -24,11 +24,11 @@ final class ProductController
         $params = ['bid' => $businessId];
 
         if ($search !== '') {
-            $where .= ' AND (p.name LIKE :s OR p.sku LIKE :s OR p.barcode LIKE :s)';
+            $where .= ' AND (p.name LIKE :s OR p.sku LIKE :s OR p.barcode LIKE :s OR p.imei_serial LIKE :s OR p.hsn_sac LIKE :s)';
             $params['s'] = '%' . $search . '%';
         }
         if ($lowStock) {
-            $where .= ' AND p.current_stock <= p.low_stock_threshold';
+            $where .= " AND p.item_type = 'product' AND p.current_stock <= p.low_stock_threshold";
         }
 
         $pdo = Database::connection();
@@ -60,6 +60,7 @@ final class ProductController
         $data = $request->all();
         $errors = Validator::validate($data, [
             'name' => 'required|min:1|max:190',
+            'item_type' => 'in:product,service',
             'purchase_price' => 'numeric',
             'selling_price' => 'required|numeric',
             'gst_rate' => 'numeric',
@@ -72,24 +73,27 @@ final class ProductController
 
         $businessId = (int) $request->business['id'];
         $pdo = Database::connection();
-        $openingStock = number_format((float) ($data['opening_stock'] ?? 0), 3, '.', '');
+        $itemType = ($data['item_type'] ?? 'product') === 'service' ? 'service' : 'product';
+        $openingStock = $itemType === 'service' ? '0.000' : number_format((float) ($data['opening_stock'] ?? 0), 3, '.', '');
 
         Database::beginTransaction();
         try {
             $stmt = $pdo->prepare('
                 INSERT INTO products
-                (business_id, category_id, name, sku, barcode, hsn_sac, unit, purchase_price, selling_price, gst_rate, opening_stock, current_stock, low_stock_threshold, is_active)
+                (business_id, category_id, item_type, name, sku, barcode, imei_serial, hsn_sac, unit, purchase_price, selling_price, gst_rate, opening_stock, current_stock, low_stock_threshold, is_active)
                 VALUES
-                (:bid, :cat_id, :name, :sku, :barcode, :hsn_sac, :unit, :purchase_price, :selling_price, :gst_rate, :opening_stock, :current_stock, :low_stock, 1)
+                (:bid, :cat_id, :item_type, :name, :sku, :barcode, :imei, :hsn_sac, :unit, :purchase_price, :selling_price, :gst_rate, :opening_stock, :current_stock, :low_stock, 1)
             ');
             $stmt->execute([
                 'bid' => $businessId,
                 'cat_id' => !empty($data['category_id']) ? (int) $data['category_id'] : null,
+                'item_type' => $itemType,
                 'name' => Validator::sanitizeString((string) $data['name']),
                 'sku' => isset($data['sku']) ? Validator::sanitizeString((string) $data['sku']) : null,
                 'barcode' => isset($data['barcode']) ? Validator::sanitizeString((string) $data['barcode']) : null,
+                'imei' => isset($data['imei_serial']) ? Validator::sanitizeString((string) $data['imei_serial']) : null,
                 'hsn_sac' => isset($data['hsn_sac']) ? Validator::sanitizeString((string) $data['hsn_sac']) : null,
-                'unit' => Validator::sanitizeString((string) ($data['unit'] ?? 'PCS')) ?: 'PCS',
+                'unit' => Validator::sanitizeString((string) ($data['unit'] ?? ($itemType === 'service' ? 'SRV' : 'PCS'))) ?: 'PCS',
                 'purchase_price' => number_format((float) ($data['purchase_price'] ?? 0), 2, '.', ''),
                 'selling_price' => number_format((float) $data['selling_price'], 2, '.', ''),
                 'gst_rate' => number_format((float) ($data['gst_rate'] ?? 0), 2, '.', ''),
@@ -99,7 +103,7 @@ final class ProductController
             ]);
             $productId = (int) $pdo->lastInsertId();
 
-            if ((float) $openingStock > 0) {
+            if ($itemType === 'product' && (float) $openingStock > 0) {
                 $pdo->prepare("
                     INSERT INTO stock_movements (business_id, product_id, movement_type, quantity_delta, balance_after, reference_type, reference_id, notes, created_by)
                     VALUES (:bid, :pid, 'opening', :delta, :bal, 'product', :ref_id, 'Opening stock', :uid)
@@ -142,9 +146,11 @@ final class ProductController
         $pdo->prepare('
             UPDATE products
             SET category_id = :cat_id,
+                item_type = :item_type,
                 name = :name,
                 sku = :sku,
                 barcode = :barcode,
+                imei_serial = :imei,
                 hsn_sac = :hsn_sac,
                 unit = :unit,
                 purchase_price = :purchase_price,
@@ -154,9 +160,11 @@ final class ProductController
             WHERE id = :id AND business_id = :bid
         ')->execute([
             'cat_id' => array_key_exists('category_id', $data) ? ($data['category_id'] ? (int) $data['category_id'] : null) : $product['category_id'],
+            'item_type' => isset($data['item_type']) && $data['item_type'] === 'service' ? 'service' : ($product['item_type'] ?? 'product'),
             'name' => isset($data['name']) ? Validator::sanitizeString((string) $data['name']) : $product['name'],
             'sku' => array_key_exists('sku', $data) ? Validator::sanitizeString((string) $data['sku']) : $product['sku'],
             'barcode' => array_key_exists('barcode', $data) ? Validator::sanitizeString((string) $data['barcode']) : $product['barcode'],
+            'imei' => array_key_exists('imei_serial', $data) ? Validator::sanitizeString((string) $data['imei_serial']) : ($product['imei_serial'] ?? null),
             'hsn_sac' => array_key_exists('hsn_sac', $data) ? Validator::sanitizeString((string) $data['hsn_sac']) : $product['hsn_sac'],
             'unit' => isset($data['unit']) ? Validator::sanitizeString((string) $data['unit']) : $product['unit'],
             'purchase_price' => isset($data['purchase_price']) ? number_format((float) $data['purchase_price'], 2, '.', '') : $product['purchase_price'],

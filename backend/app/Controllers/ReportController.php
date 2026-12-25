@@ -19,12 +19,24 @@ final class ReportController
 
         $todaySales = $this->scalar($pdo, "SELECT COALESCE(SUM(grand_total), 0) FROM invoices WHERE business_id = :bid AND invoice_date = :d AND invoice_type IN ('gst_invoice','non_gst_invoice','sales_invoice')", ['bid' => $bid, 'd' => $today]);
         $monthSales = $this->scalar($pdo, "SELECT COALESCE(SUM(grand_total), 0) FROM invoices WHERE business_id = :bid AND invoice_date >= :d AND invoice_type IN ('gst_invoice','non_gst_invoice','sales_invoice')", ['bid' => $bid, 'd' => $monthStart]);
+        $totalSales = $this->scalar($pdo, "SELECT COALESCE(SUM(grand_total), 0) FROM invoices WHERE business_id = :bid AND invoice_type IN ('gst_invoice','non_gst_invoice','sales_invoice')", ['bid' => $bid]);
+        $paymentsReceived = $this->scalar($pdo, "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE business_id = :bid AND payment_direction = 'in'", ['bid' => $bid]);
         $totalInvoices = (int) $this->scalar($pdo, 'SELECT COUNT(*) FROM invoices WHERE business_id = :bid', ['bid' => $bid]);
         $pendingPayments = $this->scalar($pdo, "SELECT COALESCE(SUM(balance_due), 0) FROM invoices WHERE business_id = :bid AND invoice_type IN ('gst_invoice','non_gst_invoice','sales_invoice','debit_note')", ['bid' => $bid]);
         $totalCustomers = (int) $this->scalar($pdo, 'SELECT COUNT(*) FROM customers WHERE business_id = :bid', ['bid' => $bid]);
         $totalProducts = (int) $this->scalar($pdo, 'SELECT COUNT(*) FROM products WHERE business_id = :bid AND is_active = 1', ['bid' => $bid]);
-        $lowStockCount = (int) $this->scalar($pdo, 'SELECT COUNT(*) FROM products WHERE business_id = :bid AND is_active = 1 AND current_stock <= low_stock_threshold', ['bid' => $bid]);
+        $lowStockCount = (int) $this->scalar($pdo, "SELECT COUNT(*) FROM products WHERE business_id = :bid AND is_active = 1 AND item_type = 'product' AND current_stock <= low_stock_threshold", ['bid' => $bid]);
         $monthExpenses = $this->scalar($pdo, 'SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE business_id = :bid AND expense_date >= :d', ['bid' => $bid, 'd' => $monthStart]);
+
+        $overdueStmt = $pdo->prepare("
+            SELECT i.id, i.invoice_number, i.invoice_date, i.due_date, i.grand_total, i.balance_due, c.name AS customer_name, c.phone AS customer_phone
+            FROM invoices i
+            INNER JOIN customers c ON c.id = i.customer_id
+            WHERE i.business_id = :bid AND i.balance_due > 0 AND i.due_date IS NOT NULL AND i.due_date < :today
+            ORDER BY i.due_date ASC LIMIT 20
+        ");
+        $overdueStmt->execute(['bid' => $bid, 'today' => $today]);
+        $overdueInvoices = $overdueStmt->fetchAll();
 
         $recentStmt = $pdo->prepare('
             SELECT i.id, i.invoice_number, i.invoice_type, i.invoice_date, i.grand_total, i.balance_due, i.payment_status, i.customer_id, c.name AS customer_name, c.phone AS customer_phone
@@ -56,10 +68,15 @@ final class ReportController
         return Response::success([
             'today_sales' => number_format((float) $todaySales, 2, '.', ''),
             'monthly_sales' => number_format((float) $monthSales, 2, '.', ''),
+            'total_sales' => number_format((float) $totalSales, 2, '.', ''),
+            'payments_received' => number_format((float) $paymentsReceived, 2, '.', ''),
             'monthly_expenses' => number_format((float) $monthExpenses, 2, '.', ''),
             'monthly_estimated_profit' => number_format((float) $monthSales - (float) $monthExpenses, 2, '.', ''),
             'total_invoices' => $totalInvoices,
             'pending_payments' => number_format((float) $pendingPayments, 2, '.', ''),
+            'outstanding_amount' => number_format((float) $pendingPayments, 2, '.', ''),
+            'overdue_count' => count($overdueInvoices),
+            'overdue_invoices' => $overdueInvoices,
             'total_customers' => $totalCustomers,
             'total_products' => $totalProducts,
             'low_stock_count' => $lowStockCount,

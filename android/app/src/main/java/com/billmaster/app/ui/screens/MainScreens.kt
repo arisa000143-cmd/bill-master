@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -31,6 +32,7 @@ import com.billmaster.app.data.api.CreatedInvoiceResponseDto
 import com.billmaster.app.data.api.CustomerDto
 import com.billmaster.app.data.api.InvoiceItemInput
 import com.billmaster.app.data.api.InvoiceSummaryDto
+import com.billmaster.app.data.api.PaymentSplitInput
 import com.billmaster.app.ui.components.AdBanner
 import com.billmaster.app.viewmodel.MainViewModel
 import java.time.LocalDate
@@ -206,11 +208,11 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                     }
                     Card(
                         modifier = Modifier.weight(1f).clickable { onNavigate("reports") },
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFDECEC))
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF))
                     ) {
                         Column(Modifier.padding(14.dp)) {
-                            Text("₹${d?.monthlySales ?: "0.00"}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-                            Text("Monthly Sales", style = MaterialTheme.typography.labelMedium, color = Color(0xFF2563EB), fontWeight = FontWeight.SemiBold)
+                            Text("₹${d?.totalSales ?: d?.monthlySales ?: "0.00"}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                            Text("Total Sales", style = MaterialTheme.typography.labelMedium, color = Color(0xFF2563EB), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -218,6 +220,12 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiCard("Today Sales", "₹${d?.todaySales ?: "0.00"}", Modifier.weight(1f))
+                    KpiCard("Payments Received", "₹${d?.paymentsReceived ?: "0.00"}", Modifier.weight(1f))
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    KpiCard("Overdue Bills", "${d?.overdueCount ?: 0}", Modifier.weight(1f))
                     KpiCard("Low Stock", "${d?.lowStockCount ?: 0} items", Modifier.weight(1f))
                 }
             }
@@ -365,6 +373,7 @@ fun CreateInvoiceScreen(
     var selectedCustomerId by remember(preselectedCustomerId, state.customers) {
         mutableStateOf(preselectedCustomerId ?: state.customers.firstOrNull()?.id ?: 0L)
     }
+    var isWalkIn by remember { mutableStateOf(false) }
     var customerSearch by remember { mutableStateOf("") }
     var showNewCustomerDialog by remember { mutableStateOf(false) }
 
@@ -372,6 +381,8 @@ fun CreateInvoiceScreen(
     var discountStr by remember { mutableStateOf("0") }
     var paidStr by remember { mutableStateOf("0") }
     var paymentMethod by remember { mutableStateOf("cash") }
+    var splitCashStr by remember { mutableStateOf("0") }
+    var splitUpiStr by remember { mutableStateOf("0") }
     var showProductPicker by remember { mutableStateOf(false) }
     var productSearch by remember { mutableStateOf("") }
 
@@ -490,6 +501,8 @@ fun CreateInvoiceScreen(
                             discountStr = "0"
                             paidStr = "0"
                             paymentMethod = "cash"
+                            splitCashStr = "0"
+                            splitUpiStr = "0"
                         },
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) { Text("+ New Bill") }
@@ -518,7 +531,13 @@ fun CreateInvoiceScreen(
     } else 0.0
     val discount = (discountStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, subtotal)
     val grandTotal = round2((subtotal - discount) + taxTotal)
-    val amountPaid = (paidStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, grandTotal)
+    val splitCash = (splitCashStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    val splitUpi = (splitUpiStr.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    val amountPaid = if (paymentMethod == "split") {
+        round2(splitCash + splitUpi).coerceIn(0.0, grandTotal)
+    } else {
+        (paidStr.toDoubleOrNull() ?: 0.0).coerceIn(0.0, grandTotal)
+    }
     val balanceDue = round2(grandTotal - amountPaid)
 
     // Full-screen Add Items Picker (matching Screenshot 4 & 5: ADD + -> - 1 + stepper -> Generate Bill)
@@ -526,7 +545,9 @@ fun CreateInvoiceScreen(
         val filteredProducts = state.products.filter {
             productSearch.isBlank() ||
                 it.name.contains(productSearch, ignoreCase = true) ||
-                (it.sku?.contains(productSearch, ignoreCase = true) == true)
+                (it.sku?.contains(productSearch, ignoreCase = true) == true) ||
+                (it.barcode?.contains(productSearch, ignoreCase = true) == true) ||
+                (it.imeiSerial?.contains(productSearch, ignoreCase = true) == true)
         }
         Box(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -537,7 +558,7 @@ fun CreateInvoiceScreen(
                     OutlinedTextField(
                         value = productSearch,
                         onValueChange = { productSearch = it },
-                        placeholder = { Text("Search items...") },
+                        placeholder = { Text("Search name, SKU, barcode, IMEI...") },
                         modifier = Modifier.weight(1f),
                         singleLine = true
                     )
@@ -554,6 +575,7 @@ fun CreateInvoiceScreen(
                             val existingIdx = rows.indexOfFirst { it.productId == p.id }
                             val currentQty = if (existingIdx >= 0) (rows[existingIdx].qty.toDoubleOrNull() ?: 0.0) else 0.0
                             val avatarChar = p.name.firstOrNull()?.uppercaseChar()?.toString() ?: "I"
+                            val isService = p.itemType == "service"
 
                             Card(Modifier.fillMaxWidth()) {
                                 Row(
@@ -570,9 +592,20 @@ fun CreateInvoiceScreen(
                                         }
                                         Spacer(Modifier.width(10.dp))
                                         Column {
-                                            Text(p.name, fontWeight = FontWeight.Bold)
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(p.name, fontWeight = FontWeight.Bold)
+                                                if (isService) {
+                                                    Box(
+                                                        Modifier
+                                                            .background(Color(0xFFDBEAFE), RoundedCornerShape(4.dp))
+                                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    ) {
+                                                        Text("Service", style = MaterialTheme.typography.labelSmall, color = Color(0xFF1D4ED8))
+                                                    }
+                                                }
+                                            }
                                             Text(
-                                                "₹${p.sellingPrice}/${p.unit} • Stock: ${p.currentStock}",
+                                                if (isService) "₹${p.sellingPrice}/${p.unit} • Service" else "₹${p.sellingPrice}/${p.unit} • Stock: ${p.currentStock}",
                                                 style = MaterialTheme.typography.bodySmall
                                             )
                                         }
@@ -684,23 +717,36 @@ fun CreateInvoiceScreen(
                 singleLine = true
             )
             Spacer(Modifier.height(6.dp))
-            if (state.customers.isEmpty()) {
-                Text("No customers yet. Tap + New Customer above.", style = MaterialTheme.typography.bodySmall)
-            } else {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    filteredCustomers.forEach { c ->
-                        val active = (if (selectedCustomerId > 0) selectedCustomerId else state.customers.first().id) == c.id
-                        FilterChip(
-                            selected = active,
-                            onClick = { selectedCustomerId = c.id },
-                            label = { Text(c.name) }
-                        )
-                    }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = isWalkIn,
+                    onClick = {
+                        viewModel.selectWalkInCustomer { cust ->
+                            selectedCustomerId = cust.id
+                            isWalkIn = true
+                        }
+                    },
+                    label = { Text("Walk-in") }
+                )
+                filteredCustomers.forEach { c ->
+                    val active = !isWalkIn && (if (selectedCustomerId > 0) selectedCustomerId else state.customers.firstOrNull()?.id ?: 0L) == c.id
+                    FilterChip(
+                        selected = active,
+                        onClick = {
+                            selectedCustomerId = c.id
+                            isWalkIn = false
+                        },
+                        label = { Text(c.name) }
+                    )
                 }
+            }
+            if (state.customers.isEmpty() && !isWalkIn) {
+                Spacer(Modifier.height(4.dp))
+                Text("Tap Walk-in above or + New Customer.", style = MaterialTheme.typography.bodySmall)
             }
         }
 
-        if (state.customers.isNotEmpty()) {
+        if (state.customers.isNotEmpty() || selectedCustomerId > 0L) {
             item {
                 Text("ITEMS", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
@@ -775,13 +821,30 @@ fun CreateInvoiceScreen(
                         label = { Text("Discount (₹)") },
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
-                        value = paidStr,
-                        onValueChange = { paidStr = it },
-                        label = { Text("Amount Received (₹)") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { paidStr = fmt2(grandTotal) }) {
+                    if (paymentMethod != "split") {
+                        OutlinedTextField(
+                            value = paidStr,
+                            onValueChange = { paidStr = it },
+                            label = { Text("Amount Received (₹)") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = fmt2(amountPaid),
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Split Total (₹)") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    TextButton(onClick = {
+                        if (paymentMethod == "split") {
+                            splitCashStr = fmt2(grandTotal)
+                            splitUpiStr = "0"
+                        } else {
+                            paidStr = fmt2(grandTotal)
+                        }
+                    }) {
                         Text("Full Paid")
                     }
                 }
@@ -790,13 +853,30 @@ fun CreateInvoiceScreen(
             item {
                 Text("Payment Method", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
-                val methods = listOf("cash", "upi", "bank_transfer", "card", "cheque")
+                val methods = listOf("cash", "upi", "bank_transfer", "card", "cheque", "split")
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     methods.forEach { m ->
                         FilterChip(
                             selected = paymentMethod == m,
                             onClick = { paymentMethod = m },
                             label = { Text(m.replace("_", " ").uppercase()) }
+                        )
+                    }
+                }
+                if (paymentMethod == "split") {
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = splitCashStr,
+                            onValueChange = { splitCashStr = it },
+                            label = { Text("Cash ₹") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = splitUpiStr,
+                            onValueChange = { splitUpiStr = it },
+                            label = { Text("UPI ₹") },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -855,6 +935,12 @@ fun CreateInvoiceScreen(
                                 gstRate = if (activeGst) (it.gstRate.toDoubleOrNull() ?: 0.0) else 0.0
                             )
                         }
+                        val splitsPayload = if (paymentMethod == "split") {
+                            listOf(
+                                PaymentSplitInput(method = "cash", amount = splitCash),
+                                PaymentSplitInput(method = "upi", amount = splitUpi)
+                            ).filter { it.amount > 0.0 }
+                        } else null
                         viewModel.createInvoice(
                             customerId = cid,
                             type = if (activeGst) "gst_invoice" else "non_gst_invoice",
@@ -863,8 +949,10 @@ fun CreateInvoiceScreen(
                             discountType = "flat",
                             discountValue = discount,
                             paid = amountPaid,
-                            paymentMethod = paymentMethod,
-                            items = itemsPayload
+                            paymentMethod = if (paymentMethod == "split") "cash" else paymentMethod,
+                            items = itemsPayload,
+                            walkIn = isWalkIn,
+                            paymentSplits = splitsPayload
                         ) { created ->
                             if (created != null) {
                                 savedResult = created
@@ -1254,15 +1342,24 @@ fun ProductListScreen(viewModel: MainViewModel) {
     var search by remember { mutableStateOf("") }
     var lowStockOnly by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    var itemType by remember { mutableStateOf("product") }
     var name by remember { mutableStateOf("") }
     var price by remember { mutableStateOf("") }
     var buyPrice by remember { mutableStateOf("0") }
     var gst by remember { mutableStateOf("0") }
     var stock by remember { mutableStateOf("0") }
+    var hsnSac by remember { mutableStateOf("") }
+    var barcode by remember { mutableStateOf("") }
+    var imeiSerial by remember { mutableStateOf("") }
 
     val filtered = state.products.filter { p ->
-        val matches = search.isBlank() || p.name.contains(search, ignoreCase = true) || (p.sku?.contains(search, ignoreCase = true) == true)
-        val isLow = (p.currentStock.toDoubleOrNull() ?: 0.0) <= (p.lowStockThreshold.toDoubleOrNull() ?: 5.0)
+        val matches = search.isBlank() ||
+            p.name.contains(search, ignoreCase = true) ||
+            (p.sku?.contains(search, ignoreCase = true) == true) ||
+            (p.barcode?.contains(search, ignoreCase = true) == true) ||
+            (p.imeiSerial?.contains(search, ignoreCase = true) == true)
+        val isLow = p.itemType != "service" &&
+            (p.currentStock.toDoubleOrNull() ?: 0.0) <= (p.lowStockThreshold.toDoubleOrNull() ?: 5.0)
         matches && (!lowStockOnly || isLow)
     }
 
@@ -1273,7 +1370,7 @@ fun ProductListScreen(viewModel: MainViewModel) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("Search items...") },
+                placeholder = { Text("Search name, SKU, barcode, IMEI...") },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
@@ -1287,18 +1384,42 @@ fun ProductListScreen(viewModel: MainViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filtered) { p ->
+                    val isService = p.itemType == "service"
                     Card(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(14.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
-                                Text(p.name, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(p.name, fontWeight = FontWeight.Bold)
+                                    if (isService) {
+                                        Box(
+                                            Modifier
+                                                .background(Color(0xFFDBEAFE), RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Service", style = MaterialTheme.typography.labelSmall, color = Color(0xFF1D4ED8))
+                                        }
+                                    }
+                                }
                                 Spacer(Modifier.height(4.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     Text("Sales: ₹${p.sellingPrice}", style = MaterialTheme.typography.bodySmall)
-                                    Text("Purchase: ₹${p.purchasePrice}", style = MaterialTheme.typography.bodySmall)
+                                    if (!isService) {
+                                        Text("Purchase: ₹${p.purchasePrice}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                val meta = listOfNotNull(
+                                    p.hsnSac?.takeIf { it.isNotBlank() }?.let { "HSN/SAC: $it" },
+                                    p.barcode?.takeIf { it.isNotBlank() }?.let { "Barcode: $it" },
+                                    p.imeiSerial?.takeIf { it.isNotBlank() }?.let { "IMEI: $it" }
+                                ).joinToString(" • ")
+                                if (meta.isNotBlank()) {
+                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("${p.currentStock} ${p.unit}", fontWeight = FontWeight.Bold)
+                                if (!isService) {
+                                    Text("${p.currentStock} ${p.unit}", fontWeight = FontWeight.Bold)
+                                }
                                 Text("GST ${p.gstRate}%", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -1323,26 +1444,63 @@ fun ProductListScreen(viewModel: MainViewModel) {
             onDismissRequest = { showAdd = false },
             title = { Text("Create New Item") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = itemType == "product",
+                            onClick = { itemType = "product" },
+                            label = { Text("Product") }
+                        )
+                        FilterChip(
+                            selected = itemType == "service",
+                            onClick = { itemType = "service" },
+                            label = { Text("Service") }
+                        )
+                    }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Item Name *") })
                     OutlinedTextField(value = price, onValueChange = { price = it }, label = { Text("Sales Price (₹) *") })
-                    OutlinedTextField(value = buyPrice, onValueChange = { buyPrice = it }, label = { Text("Purchase Price (₹)") })
+                    if (itemType != "service") {
+                        OutlinedTextField(value = buyPrice, onValueChange = { buyPrice = it }, label = { Text("Purchase Price (₹)") })
+                    }
                     OutlinedTextField(value = gst, onValueChange = { gst = it }, label = { Text("GST % (0 for Non-GST)") })
-                    OutlinedTextField(value = stock, onValueChange = { stock = it }, label = { Text("Opening Stock") })
+                    if (itemType != "service") {
+                        OutlinedTextField(value = stock, onValueChange = { stock = it }, label = { Text("Opening Stock") })
+                    }
+                    OutlinedTextField(value = hsnSac, onValueChange = { hsnSac = it }, label = { Text("HSN / SAC") })
+                    if (itemType != "service") {
+                        OutlinedTextField(value = barcode, onValueChange = { barcode = it }, label = { Text("Barcode") })
+                        OutlinedTextField(value = imeiSerial, onValueChange = { imeiSerial = it }, label = { Text("IMEI / Serial") })
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     if (name.isNotBlank()) {
                         viewModel.createProduct(
-                            name,
-                            null,
-                            price.toDoubleOrNull() ?: 0.0,
-                            buyPrice.toDoubleOrNull() ?: 0.0,
-                            gst.toDoubleOrNull() ?: 0.0,
-                            stock.toDoubleOrNull() ?: 0.0
+                            name = name,
+                            sku = null,
+                            sell = price.toDoubleOrNull() ?: 0.0,
+                            buy = if (itemType == "service") 0.0 else (buyPrice.toDoubleOrNull() ?: 0.0),
+                            gst = gst.toDoubleOrNull() ?: 0.0,
+                            stock = if (itemType == "service") 0.0 else (stock.toDoubleOrNull() ?: 0.0),
+                            itemType = itemType,
+                            hsnSac = hsnSac.ifBlank { null },
+                            barcode = if (itemType == "service") null else barcode.ifBlank { null },
+                            imeiSerial = if (itemType == "service") null else imeiSerial.ifBlank { null }
                         )
-                        showAdd = false; name = ""; price = ""; buyPrice = "0"; gst = "0"; stock = "0"
+                        showAdd = false
+                        itemType = "product"
+                        name = ""
+                        price = ""
+                        buyPrice = "0"
+                        gst = "0"
+                        stock = "0"
+                        hsnSac = ""
+                        barcode = ""
+                        imeiSerial = ""
                     }
                 }) { Text("Save") }
             },

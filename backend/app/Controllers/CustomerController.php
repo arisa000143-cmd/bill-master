@@ -248,10 +248,31 @@ final class CustomerController
         return Response::success(null, 'Customer deleted.');
     }
 
+    public function walkIn(Request $request): Response
+    {
+        $businessId = (int) $request->business['id'];
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare("SELECT * FROM customers WHERE business_id = :bid AND phone = '0000000000' LIMIT 1");
+        $stmt->execute(['bid' => $businessId]);
+        $existing = $stmt->fetch();
+        if ($existing) {
+            return Response::success($existing, 'Walk-in customer ready.');
+        }
+
+        $pdo->prepare("INSERT INTO customers (business_id, name, phone, address) VALUES (:bid, 'Walk-in Customer', '0000000000', 'Counter Sale')")
+            ->execute(['bid' => $businessId]);
+        $id = (int) $pdo->lastInsertId();
+        $row = $pdo->prepare('SELECT * FROM customers WHERE id = :id');
+        $row->execute(['id' => $id]);
+        return Response::success($row->fetch(), 'Walk-in customer created.', 201);
+    }
+
     public function ledger(Request $request): Response
     {
         $businessId = (int) $request->business['id'];
         $id = (int) $request->param('id');
+        $from = $request->query('from');
+        $to = $request->query('to');
         $pdo = Database::connection();
 
         $cStmt = $pdo->prepare('SELECT * FROM customers WHERE id = :id AND business_id = :bid LIMIT 1');
@@ -261,36 +282,107 @@ final class CustomerController
             return Response::error('Customer not found.', 404, 'not_found');
         }
 
-        $invStmt = $pdo->prepare('
-            SELECT id, invoice_number, invoice_type, is_gst, invoice_date, due_date, grand_total, amount_paid, balance_due, payment_status
+        $invWhere = 'customer_id = :cid AND business_id = :bid';
+        $invParams = ['cid' => $id, 'bid' => $businessId];
+        if ($from) {
+            $invWhere .= ' AND invoice_date >= :from';
+            $invParams['from'] = $from;
+        }
+        if ($to) {
+            $invWhere .= ' AND invoice_date <= :to';
+            $invParams['to'] = $to;
+        }
+
+        $invStmt = $pdo->prepare("
+            SELECT id, invoice_number, invoice_type, is_gst, invoice_date, due_date, grand_total, amount_paid, balance_due, payment_status, created_at
             FROM invoices
-            WHERE customer_id = :cid AND business_id = :bid
+            WHERE {$invWhere}
             ORDER BY invoice_date DESC, id DESC
-        ');
-        $invStmt->execute(['cid' => $id, 'bid' => $businessId]);
+        ");
+        $invStmt->execute($invParams);
         $invoices = $invStmt->fetchAll();
 
+        $payWhere = "party_type = 'customer' AND party_id = :cid AND business_id = :bid";
+        $payParams = ['cid' => $id, 'bid' => $businessId];
+        if ($from) {
+            $payWhere .= ' AND payment_date >= :from';
+            $payParams['from'] = $from;
+        }
+        if ($to) {
+            $payWhere .= ' AND payment_date <= :to';
+            $payParams['to'] = $to;
+        }
+        $payStmt = $pdo->prepare("
+            SELECT id, invoice_id, amount, payment_date, payment_method, reference_number, notes, created_at
+            FROM payments
+            WHERE {$payWhere}
+            ORDER BY payment_date DESC, id DESC
+        ");
+        $payStmt->execute($payParams);
+        $payments = $payStmt->fetchAll();
+
+        // Compute all-time totals for accurate ledger summary
+        $allInv = $pdo->prepare('SELECT invoice_type, grand_total, amount_paid, balance_due FROM invoices WHERE customer_id = :cid AND business_id = :bid');
+        $allInv->execute(['cid' => $id, 'bid' => $businessId]);
         $totalSales = 0.0;
-        $totalPaid = 0.0;
-        $outstanding = (float) ($customer['opening_balance'] ?? 0);
-        foreach ($invoices as $inv) {
+        $totalBills = 0;
+        foreach ($allInv->fetchAll() as $inv) {
+            $totalBills++;
             if (in_array($inv['invoice_type'], ['gst_invoice', 'non_gst_invoice', 'sales_invoice', 'debit_note'], true)) {
                 $totalSales += (float) $inv['grand_total'];
-                $totalPaid += (float) $inv['amount_paid'];
-                $outstanding += (float) $inv['balance_due'];
+            } elseif (in_array($inv['invoice_type'], ['sales_return', 'credit_note'], true)) {
+                $totalSales -= (float) $inv['grand_total'];
             }
         }
+
+        $allPay = $pdo->prepare("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE party_type = 'customer' AND party_id = :cid AND business_id = :bid AND payment_direction = 'in'");
+        $allPay->execute(['cid' => $id, 'bid' => $businessId]);
+        $totalPaid = (float) $allPay->fetchColumn();
+
+        $opening = (float) ($customer['opening_balance'] ?? 0);
+        $outstanding = max(0.0, ($opening + $totalSales) - $totalPaid);
+
+        $transactions = [];
+        foreach ($invoices as $inv) {
+            $transactions[] = [
+                'kind' => 'invoice',
+                'id' => (int) $inv['id'],
+                'number' => $inv['invoice_number'],
+                'date' => $inv['invoice_date'],
+                'amount' => $inv['grand_total'],
+                'paid' => $inv['amount_paid'],
+                'balance' => $inv['balance_due'],
+                'status' => $inv['payment_status'],
+            ];
+        }
+        foreach ($payments as $p) {
+            $transactions[] = [
+                'kind' => 'payment',
+                'id' => (int) $p['id'],
+                'number' => 'PAY-' . str_pad((string) $p['id'], 5, '0', STR_PAD_LEFT),
+                'date' => $p['payment_date'],
+                'amount' => $p['amount'],
+                'method' => $p['payment_method'],
+                'reference_number' => $p['reference_number'],
+                'status' => 'received',
+            ];
+        }
+        usort($transactions, fn (array $a, array $b): int => strcmp((string) $b['date'], (string) $a['date']));
 
         return Response::success([
             'customer' => $customer,
             'summary' => [
-                'total_bills' => count($invoices),
+                'opening_balance' => number_format($opening, 2, '.', ''),
+                'previous_balance' => number_format($opening, 2, '.', ''),
+                'total_bills' => $totalBills,
                 'total_sales' => number_format($totalSales, 2, '.', ''),
                 'total_paid' => number_format($totalPaid, 2, '.', ''),
                 'outstanding_balance' => number_format($outstanding, 2, '.', ''),
                 'pending_balance' => number_format($outstanding, 2, '.', ''),
             ],
             'invoices' => $invoices,
+            'payments' => $payments,
+            'transactions' => $transactions,
         ]);
     }
 }

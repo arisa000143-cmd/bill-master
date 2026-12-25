@@ -15,8 +15,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.billmaster.app.data.api.InvoiceSummaryDto
+import com.billmaster.app.data.api.LedgerTransactionDto
 import com.billmaster.app.viewmodel.MainViewModel
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,18 +30,36 @@ fun CustomerProfileScreen(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var selectedTab by remember { mutableStateOf(0) } // 0 = Transactions, 1 = Details
-    var payInvoiceTarget by remember { mutableStateOf<InvoiceSummaryDto?>(null) }
+    var payTarget by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var payAmount by remember { mutableStateOf("") }
     var showEdit by remember { mutableStateOf(false) }
+    var fromDate by remember { mutableStateOf("") }
+    var toDate by remember { mutableStateOf("") }
+    var datePreset by remember { mutableStateOf("all") } // "all" | "month" | "custom"
 
     LaunchedEffect(customerId) {
-        viewModel.loadCustomerLedger(customerId)
+        viewModel.loadCustomerLedger(customerId, null, null)
     }
 
     val ledger = state.customerLedger
     val cust = ledger?.customer
     val sum = ledger?.summary
     val avatarChar = cust?.name?.firstOrNull()?.uppercaseChar()?.toString() ?: "C"
+
+    val transactions = remember(ledger) {
+        ledger?.transactions ?: ledger?.invoices?.map { inv ->
+            LedgerTransactionDto(
+                kind = "invoice",
+                id = inv.id,
+                number = inv.invoiceNumber,
+                date = inv.invoiceDate,
+                amount = inv.grandTotal,
+                paid = inv.amountPaid,
+                balance = inv.balanceDue,
+                status = inv.paymentStatus
+            )
+        } ?: emptyList()
+    }
 
     Scaffold(
         topBar = {
@@ -111,7 +130,7 @@ fun CustomerProfileScreen(
                                 onClick = {
                                     val firstUnpaid = ledger.invoices.firstOrNull { it.paymentStatus != "paid" }
                                     if (firstUnpaid != null) {
-                                        payInvoiceTarget = firstUnpaid
+                                        payTarget = firstUnpaid.id to firstUnpaid.invoiceNumber
                                         payAmount = firstUnpaid.balanceDue ?: firstUnpaid.grandTotal
                                     }
                                 },
@@ -133,8 +152,78 @@ fun CustomerProfileScreen(
                     }
 
                     item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = datePreset == "all",
+                                    onClick = {
+                                        datePreset = "all"
+                                        fromDate = ""
+                                        toDate = ""
+                                        viewModel.loadCustomerLedger(customerId, null, null)
+                                    },
+                                    label = { Text("All") }
+                                )
+                                FilterChip(
+                                    selected = datePreset == "month",
+                                    onClick = {
+                                        datePreset = "month"
+                                        val now = LocalDate.now()
+                                        fromDate = now.withDayOfMonth(1).toString()
+                                        toDate = now.toString()
+                                        viewModel.loadCustomerLedger(customerId, fromDate, toDate)
+                                    },
+                                    label = { Text("This Month") }
+                                )
+                                FilterChip(
+                                    selected = datePreset == "custom",
+                                    onClick = { datePreset = "custom" },
+                                    label = { Text("Custom") }
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = fromDate,
+                                    onValueChange = {
+                                        fromDate = it
+                                        datePreset = "custom"
+                                    },
+                                    label = { Text("From (YYYY-MM-DD)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = toDate,
+                                    onValueChange = {
+                                        toDate = it
+                                        datePreset = "custom"
+                                    },
+                                    label = { Text("To (YYYY-MM-DD)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        viewModel.loadCustomerLedger(
+                                            customerId,
+                                            fromDate.ifBlank { null },
+                                            toDate.ifBlank { null }
+                                        )
+                                    }
+                                ) {
+                                    Text("Filter")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
                         TabRow(selectedTabIndex = selectedTab) {
-                            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Transactions (${sum?.totalBills ?: 0})") })
+                            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Transactions (${transactions.size})") })
                             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Details") })
                         }
                     }
@@ -146,6 +235,10 @@ fun CustomerProfileScreen(
                                     Text("Phone: ${cust.phone ?: "-"}", fontWeight = FontWeight.SemiBold)
                                     Text("Address: ${cust.address ?: "-"}")
                                     HorizontalDivider()
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Previous Balance")
+                                        Text("₹${sum?.openingBalance ?: "0.00"}", fontWeight = FontWeight.Bold)
+                                    }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("Total Bills")
                                         Text("${sum?.totalBills ?: 0}", fontWeight = FontWeight.Bold)
@@ -166,59 +259,102 @@ fun CustomerProfileScreen(
                             }
                         }
                     } else {
-                        if (ledger.invoices.isEmpty()) {
+                        if (transactions.isEmpty()) {
                             item {
                                 Card(Modifier.fillMaxWidth()) {
-                                    Text("No bills for this customer yet.", Modifier.padding(16.dp))
+                                    Text("No transactions for this customer yet.", Modifier.padding(16.dp))
                                 }
                             }
                         } else {
-                            items(ledger.invoices) { inv ->
-                                val isPaid = inv.paymentStatus == "paid"
-                                Card(Modifier.fillMaxWidth()) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                            Column {
-                                                Text("Bill #${inv.invoiceNumber}", fontWeight = FontWeight.Bold)
-                                                Text(inv.invoiceDate, style = MaterialTheme.typography.bodySmall)
-                                            }
-                                            Column(horizontalAlignment = Alignment.End) {
-                                                Text("₹${inv.grandTotal}", fontWeight = FontWeight.Bold)
-                                                Box(
-                                                    Modifier
-                                                        .background(if (isPaid) Color(0xFFDCFCE7) else Color(0xFFFEE2E2), RoundedCornerShape(6.dp))
-                                                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                                                ) {
+                            items(transactions) { tx ->
+                                if (tx.kind == "payment") {
+                                    Card(
+                                        Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF0FDF4))
+                                    ) {
+                                        Column(Modifier.padding(14.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Column {
+                                                    Text("Payment ${tx.number}", fontWeight = FontWeight.Bold)
                                                     Text(
-                                                        inv.paymentStatus.replaceFirstChar { it.uppercase() },
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (isPaid) Color(0xFF166534) else Color(0xFF991B1B)
+                                                        buildString {
+                                                            append(tx.date)
+                                                            if (!tx.method.isNullOrBlank()) append(" • ${tx.method.uppercase()}")
+                                                            if (!tx.referenceNumber.isNullOrBlank()) append(" • Ref: ${tx.referenceNumber}")
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall
                                                     )
+                                                }
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    Text("+₹${tx.amount}", fontWeight = FontWeight.Bold, color = Color(0xFF16A34A))
+                                                    Box(
+                                                        Modifier
+                                                            .background(Color(0xFFDCFCE7), RoundedCornerShape(6.dp))
+                                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text("Received", style = MaterialTheme.typography.labelSmall, color = Color(0xFF166534))
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(8.dp))
+                                            HorizontalDivider()
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                TextButton(onClick = {
+                                                    val receiptMsg = "Hello ${cust.name},\nPayment Receipt ${tx.number}\nAmount Received: ₹${tx.amount}\nDate: ${tx.date}\nMethod: ${(tx.method ?: "cash").uppercase()}\nPending Balance: ₹${sum?.pendingBalance ?: "0.00"}\nThank you!\n- ${state.activeBusiness?.name ?: "BILL MASTER"}"
+                                                    viewModel.shareOnWhatsApp(context, cust.phone, receiptMsg)
+                                                }) {
+                                                    Text("Send Receipt", color = Color(0xFF16A34A), fontWeight = FontWeight.SemiBold)
                                                 }
                                             }
                                         }
-                                        Spacer(Modifier.height(6.dp))
-                                        Text("Paid: ₹${inv.amountPaid ?: "0.00"}  •  Remaining: ₹${inv.balanceDue ?: "0.00"}", style = MaterialTheme.typography.bodySmall)
-                                        Spacer(Modifier.height(8.dp))
-                                        HorizontalDivider()
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            if (!isPaid) {
-                                                TextButton(onClick = {
-                                                    payInvoiceTarget = inv
-                                                    payAmount = inv.balanceDue ?: inv.grandTotal
-                                                }) { Text("₹↓ Record Manually") }
-                                            } else {
-                                                TextButton(onClick = {
-                                                    viewModel.shareOrPrintInvoicePdf(context, inv.id, inv.invoiceNumber, print = false)
-                                                }) { Text("Download PDF") }
+                                    }
+                                } else {
+                                    val isPaid = tx.status == "paid"
+                                    Card(Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(14.dp)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Column {
+                                                    Text("Bill #${tx.number}", fontWeight = FontWeight.Bold)
+                                                    Text(tx.date, style = MaterialTheme.typography.bodySmall)
+                                                }
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    Text("₹${tx.amount}", fontWeight = FontWeight.Bold)
+                                                    Box(
+                                                        Modifier
+                                                            .background(if (isPaid) Color(0xFFDCFCE7) else Color(0xFFFEE2E2), RoundedCornerShape(6.dp))
+                                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text(
+                                                            (tx.status ?: "unpaid").replaceFirstChar { it.uppercase() },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (isPaid) Color(0xFF166534) else Color(0xFF991B1B)
+                                                        )
+                                                    }
+                                                }
                                             }
-                                            TextButton(onClick = {
-                                                viewModel.shareOrPrintInvoicePdf(context, inv.id, inv.invoiceNumber, print = true)
-                                            }) { Text("Print") }
-                                            TextButton(onClick = {
-                                                val msg = "Hello ${cust.name},\nBill: ${inv.invoiceNumber}\nTotal: ₹${inv.grandTotal}\nRemaining: ₹${inv.balanceDue ?: "0.00"}"
-                                                viewModel.shareInvoicePdfOnWhatsApp(context, inv.id, inv.invoiceNumber, cust.phone, msg)
-                                            }) { Text("WhatsApp", color = Color(0xFF16A34A), fontWeight = FontWeight.SemiBold) }
+                                            Spacer(Modifier.height(6.dp))
+                                            Text("Paid: ₹${tx.paid ?: "0.00"}  •  Remaining: ₹${tx.balance ?: "0.00"}", style = MaterialTheme.typography.bodySmall)
+                                            Spacer(Modifier.height(8.dp))
+                                            HorizontalDivider()
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                if (!isPaid) {
+                                                    TextButton(onClick = {
+                                                        payTarget = tx.id to tx.number
+                                                        payAmount = tx.balance ?: tx.amount
+                                                    }) { Text("₹↓ Record Manually") }
+                                                } else {
+                                                    TextButton(onClick = {
+                                                        viewModel.shareOrPrintInvoicePdf(context, tx.id, tx.number, print = false)
+                                                    }) { Text("Download PDF") }
+                                                }
+                                                TextButton(onClick = {
+                                                    viewModel.shareOrPrintInvoicePdf(context, tx.id, tx.number, print = true)
+                                                }) { Text("Print") }
+                                                TextButton(onClick = {
+                                                    val msg = "Hello ${cust.name},\nBill: ${tx.number}\nTotal: ₹${tx.amount}\nRemaining: ₹${tx.balance ?: "0.00"}"
+                                                    viewModel.shareInvoicePdfOnWhatsApp(context, tx.id, tx.number, cust.phone, msg)
+                                                }) { Text("WhatsApp", color = Color(0xFF16A34A), fontWeight = FontWeight.SemiBold) }
+                                            }
                                         }
                                     }
                                 }
@@ -237,10 +373,10 @@ fun CustomerProfileScreen(
         }
     }
 
-    payInvoiceTarget?.let { inv ->
+    payTarget?.let { (invId, invNum) ->
         AlertDialog(
-            onDismissRequest = { payInvoiceTarget = null },
-            title = { Text("Record Payment (${inv.invoiceNumber})") },
+            onDismissRequest = { payTarget = null },
+            title = { Text("Record Payment ($invNum)") },
             text = {
                 OutlinedTextField(
                     value = payAmount,
@@ -253,14 +389,14 @@ fun CustomerProfileScreen(
                 Button(onClick = {
                     val amt = payAmount.toDoubleOrNull() ?: 0.0
                     if (amt > 0) {
-                        viewModel.recordPayment(customerId, inv.id, amt) {
-                            viewModel.loadCustomerLedger(customerId)
+                        viewModel.recordPayment(customerId, invId, amt) {
+                            viewModel.loadCustomerLedger(customerId, fromDate.ifBlank { null }, toDate.ifBlank { null })
                         }
                     }
-                    payInvoiceTarget = null
+                    payTarget = null
                 }) { Text("Save Payment") }
             },
-            dismissButton = { TextButton(onClick = { payInvoiceTarget = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { payTarget = null }) { Text("Cancel") } }
         )
     }
 
@@ -274,7 +410,7 @@ fun CustomerProfileScreen(
             onSave = { n, p, a ->
                 viewModel.updateCustomer(cust.id, n, p, a)
                 showEdit = false
-                viewModel.loadCustomerLedger(customerId)
+                viewModel.loadCustomerLedger(customerId, fromDate.ifBlank { null }, toDate.ifBlank { null })
             }
         )
     }

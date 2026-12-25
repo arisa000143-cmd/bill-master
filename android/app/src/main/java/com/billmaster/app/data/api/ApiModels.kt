@@ -59,10 +59,14 @@ data class BusinessDto(
 data class DashboardDto(
     @SerializedName("today_sales") val todaySales: String,
     @SerializedName("monthly_sales") val monthlySales: String,
+    @SerializedName("total_sales") val totalSales: String = "0.00",
+    @SerializedName("payments_received") val paymentsReceived: String = "0.00",
     @SerializedName("monthly_expenses") val monthlyExpenses: String,
     @SerializedName("monthly_estimated_profit") val monthlyEstimatedProfit: String,
     @SerializedName("total_invoices") val totalInvoices: Int,
     @SerializedName("pending_payments") val pendingPayments: String,
+    @SerializedName("outstanding_amount") val outstandingAmount: String = "0.00",
+    @SerializedName("overdue_count") val overdueCount: Int = 0,
     @SerializedName("total_customers") val totalCustomers: Int,
     @SerializedName("total_products") val totalProducts: Int,
     @SerializedName("low_stock_count") val lowStockCount: Int,
@@ -100,6 +104,7 @@ data class CustomerDto(
 )
 
 data class CustomerLedgerSummaryDto(
+    @SerializedName("opening_balance") val openingBalance: String = "0.00",
     @SerializedName("total_bills") val totalBills: Int = 0,
     @SerializedName("total_sales") val totalSales: String = "0.00",
     @SerializedName("total_paid") val totalPaid: String = "0.00",
@@ -107,10 +112,24 @@ data class CustomerLedgerSummaryDto(
     @SerializedName("pending_balance") val pendingBalance: String = "0.00"
 )
 
+data class LedgerTransactionDto(
+    val kind: String,
+    val id: Long,
+    val number: String,
+    val date: String,
+    val amount: String,
+    val paid: String? = null,
+    val balance: String? = null,
+    val method: String? = null,
+    @SerializedName("reference_number") val referenceNumber: String? = null,
+    val status: String? = null
+)
+
 data class CustomerLedgerDto(
     val customer: CustomerDto,
     val summary: CustomerLedgerSummaryDto,
-    val invoices: List<InvoiceSummaryDto>
+    val invoices: List<InvoiceSummaryDto>,
+    val transactions: List<LedgerTransactionDto>? = null
 )
 
 data class ContactImportItem(
@@ -138,7 +157,11 @@ data class ProductDto(
     @SerializedName("selling_price") val sellingPrice: String,
     @SerializedName("gst_rate") val gstRate: String,
     @SerializedName("current_stock") val currentStock: String,
-    @SerializedName("low_stock_threshold") val lowStockThreshold: String
+    @SerializedName("low_stock_threshold") val lowStockThreshold: String,
+    @SerializedName("item_type") val itemType: String = "product",
+    @SerializedName("hsn_sac") val hsnSac: String? = null,
+    val barcode: String? = null,
+    @SerializedName("imei_serial") val imeiSerial: String? = null
 )
 
 data class ExpenseDto(
@@ -194,7 +217,11 @@ data class CreateProductRequest(
     @SerializedName("selling_price") val sellingPrice: Double,
     @SerializedName("purchase_price") val purchasePrice: Double,
     @SerializedName("gst_rate") val gstRate: Double,
-    @SerializedName("opening_stock") val openingStock: Double
+    @SerializedName("opening_stock") val openingStock: Double,
+    @SerializedName("item_type") val itemType: String = "product",
+    @SerializedName("hsn_sac") val hsnSac: String? = null,
+    val barcode: String? = null,
+    @SerializedName("imei_serial") val imeiSerial: String? = null
 )
 data class StockAdjustRequest(val type: String, val quantity: Double, val notes: String?)
 data class CreateExpenseRequest(val title: String, val amount: Double, @SerializedName("expense_date") val expenseDate: String, @SerializedName("payment_method") val paymentMethod: String)
@@ -205,6 +232,11 @@ data class InvoiceItemInput(
     val rate: Double,
     @SerializedName("gst_rate") val gstRate: Double
 )
+data class PaymentSplitInput(
+    val method: String,
+    val amount: Double,
+    @SerializedName("reference_number") val referenceNumber: String? = null
+)
 data class CreateInvoiceRequest(
     @SerializedName("customer_id") val customerId: Long,
     @SerializedName("invoice_type") val invoiceType: String,
@@ -214,7 +246,9 @@ data class CreateInvoiceRequest(
     @SerializedName("discount_value") val discountValue: Double = 0.0,
     @SerializedName("amount_paid") val amountPaid: Double,
     @SerializedName("payment_method") val paymentMethod: String = "cash",
-    val items: List<InvoiceItemInput>
+    val items: List<InvoiceItemInput>,
+    @SerializedName("walk_in") val walkIn: Boolean = false,
+    @SerializedName("payment_splits") val paymentSplits: List<PaymentSplitInput>? = null
 )
 data class CreatePaymentRequest(
     @SerializedName("payment_direction") val paymentDirection: String = "in",

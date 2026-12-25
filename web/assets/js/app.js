@@ -336,17 +336,46 @@
     try {
       const res = await Api.get('/reports/dashboard');
       const d = res.data;
+      const outstanding = d.outstanding_amount ?? d.pending_payments ?? 0;
+      const overdueList = d.overdue_invoices || [];
+      const overdueCount = d.overdue_count ?? overdueList.length;
       main.innerHTML = `
         <div class="grid-4">
           <div class="card"><div class="kpi-label">Today's Sales</div><div class="kpi-value">${money(d.today_sales)}</div></div>
-          <div class="card"><div class="kpi-label">Monthly Sales</div><div class="kpi-value">${money(d.monthly_sales)}</div></div>
-          <div class="card"><div class="kpi-label">Pending Payments</div><div class="kpi-value">${money(d.pending_payments)}</div></div>
+          <div class="card"><div class="kpi-label">Total Sales</div><div class="kpi-value">${money(d.total_sales)}</div></div>
+          <div class="card"><div class="kpi-label">Payments Received</div><div class="kpi-value" style="color:var(--success)">${money(d.payments_received)}</div></div>
+          <div class="card"><div class="kpi-label">Pending Payments</div><div class="kpi-value" style="color:${Number(outstanding) > 0 ? 'var(--warning)' : 'inherit'}">${money(outstanding)}</div></div>
+          <div class="card"><div class="kpi-label">Total Customers</div><div class="kpi-value">${Number(d.total_customers || 0)}</div></div>
+          <div class="card"><div class="kpi-label">Overdue Invoices</div><div class="kpi-value" style="color:${overdueCount > 0 ? 'var(--danger)' : 'inherit'}">${overdueCount}</div></div>
+          <div class="card"><div class="kpi-label">Low Stock Alerts</div><div class="kpi-value" style="color:${d.low_stock_count > 0 ? 'var(--danger)' : 'inherit'}">${Number(d.low_stock_count || 0)}</div></div>
           <div class="card"><div class="kpi-label">Monthly Est. Profit</div><div class="kpi-value">${money(d.monthly_estimated_profit)}</div></div>
-          <div class="card"><div class="kpi-label">Total Invoices</div><div class="kpi-value">${d.total_invoices}</div></div>
-          <div class="card"><div class="kpi-label">Total Customers</div><div class="kpi-value">${d.total_customers}</div></div>
-          <div class="card"><div class="kpi-label">Total Products</div><div class="kpi-value">${d.total_products}</div></div>
-          <div class="card"><div class="kpi-label">Low Stock Alerts</div><div class="kpi-value" style="color:${d.low_stock_count > 0 ? 'var(--danger)' : 'inherit'}">${d.low_stock_count}</div></div>
         </div>
+        ${overdueList.length > 0 ? `
+        <div class="card" style="margin-bottom:20px;border-color:var(--danger);">
+          <div class="card-header">
+            <h3 class="card-title" style="color:var(--danger);">Overdue Invoices (${overdueList.length})</h3>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Invoice #</th><th>Customer</th><th>Due Date</th><th>Grand Total</th><th>Balance Due</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${overdueList.map((o) => `
+                  <tr>
+                    <td><strong>${esc(o.invoice_number)}</strong></td>
+                    <td>${esc(o.customer_name)}${o.customer_phone ? ` <span style="color:var(--text-muted);font-size:12px;">(${esc(o.customer_phone)})</span>` : ''}</td>
+                    <td><span class="badge badge-danger">${esc(o.due_date)}</span></td>
+                    <td>${money(o.grand_total)}</td>
+                    <td><strong>${money(o.balance_due)}</strong></td>
+                    <td>
+                      <button class="btn btn-sm btn-outline" onclick="window.__bm.viewInvoice(${o.id})">View</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        ` : ''}
         <div class="grid-2">
           <div class="card">
             <div class="card-header"><h3 class="card-title">Sales Trend</h3></div>
@@ -574,7 +603,10 @@
         <div class="step-section">
           <div class="step-title">
             <span>1. Select Customer</span>
-            <button type="button" id="quickAddCustBtn" class="btn btn-sm btn-outline">+ New Customer</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="walkInCustBtn" class="btn btn-sm btn-outline">Walk-in Customer</button>
+              <button type="button" id="quickAddCustBtn" class="btn btn-sm btn-outline">+ New Customer</button>
+            </div>
           </div>
           <div class="form-grid">
             <label>Filter Customer<input id="invCustFilter" type="text" placeholder="Type name or phone..."></label>
@@ -651,14 +683,19 @@
           <div class="form-grid">
             <label>Amount Received (₹)<input type="number" step="0.01" min="0" name="amount_paid" id="invAmountPaid" value="0"></label>
             <label>Payment Method
-              <select name="payment_method">
+              <select name="payment_method" id="invPayMethod">
                 <option value="cash">Cash</option>
                 <option value="upi">UPI</option>
                 <option value="bank_transfer">Bank Transfer</option>
                 <option value="card">Card</option>
                 <option value="cheque">Cheque</option>
+                <option value="split">Split Payment (Cash + UPI)</option>
               </select>
             </label>
+          </div>
+          <div id="splitPayWrap" class="form-grid hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+            <label>Cash Amount (₹)<input type="number" step="0.01" min="0" id="invSplitCash" value="0"></label>
+            <label>UPI Amount (₹)<input type="number" step="0.01" min="0" id="invSplitUpi" value="0"></label>
           </div>
         </div>
 
@@ -681,6 +718,20 @@
     populateCustomers();
 
     $('#invCustFilter').addEventListener('input', (e) => populateCustomers(e.target.value));
+    $('#walkInCustBtn').addEventListener('click', async () => {
+      try {
+        const res = await Api.post('/customers/walk-in', {});
+        const wc = res.data;
+        if (wc && !customers.some((c) => Number(c.id) === Number(wc.id))) {
+          customers.unshift(wc);
+        }
+        $('#invCustFilter').value = '';
+        populateCustomers('', wc.id);
+        toast('Walk-in Customer selected!');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
     $('#quickAddCustBtn').addEventListener('click', () => $('#quickCustBox').classList.toggle('hidden'));
     $('#qcCancelBtn').addEventListener('click', () => $('#quickCustBox').classList.add('hidden'));
     $('#qcSaveBtn').addEventListener('click', async () => {
@@ -799,8 +850,30 @@
     if ($('#invTypeSelect') && $('#invTypeSelect').tagName === 'SELECT') {
       $('#invTypeSelect').addEventListener('change', recalcTotals);
     }
+
+    const syncSplitAmount = () => {
+      if ($('#invPayMethod').value === 'split') {
+        const cash = Math.max(0, Number($('#invSplitCash').value || 0));
+        const upi = Math.max(0, Number($('#invSplitUpi').value || 0));
+        $('#invAmountPaid').value = (cash + upi).toFixed(2);
+        recalcTotals();
+      }
+    };
+    $('#invPayMethod').addEventListener('change', (e) => {
+      const isSplit = e.target.value === 'split';
+      $('#splitPayWrap').classList.toggle('hidden', !isSplit);
+      $('#invAmountPaid').readOnly = isSplit;
+      if (isSplit) syncSplitAmount();
+    });
+    $('#invSplitCash').addEventListener('input', syncSplitAmount);
+    $('#invSplitUpi').addEventListener('input', syncSplitAmount);
+
     $('#invFullPaidBtn').addEventListener('click', () => {
       const { grand } = recalcTotals();
+      if ($('#invPayMethod').value === 'split') {
+        $('#invSplitCash').value = grand.toFixed(2);
+        $('#invSplitUpi').value = '0.00';
+      }
       $('#invAmountPaid').value = grand.toFixed(2);
       recalcTotals();
     });
@@ -821,18 +894,29 @@
         rate: Number(row.querySelector('.inv-rate').value),
         gst_rate: gstOn ? Number(row.querySelector('.inv-gst').value || 0) : 0,
       }));
+      const payMethod = fd.get('payment_method');
+      const payload = {
+        customer_id: custId,
+        invoice_type: gstRegistered ? fd.get('invoice_type') : 'non_gst_invoice',
+        is_gst: gstOn,
+        invoice_date: fd.get('invoice_date'),
+        discount_type: fd.get('discount_type'),
+        discount_value: Number(fd.get('discount_value') || 0),
+        amount_paid: Number(fd.get('amount_paid') || 0),
+        payment_method: payMethod,
+        items,
+      };
+      if (payMethod === 'split') {
+        const cashAmt = Math.max(0, Number($('#invSplitCash').value || 0));
+        const upiAmt = Math.max(0, Number($('#invSplitUpi').value || 0));
+        const splits = [];
+        if (cashAmt > 0) splits.push({ method: 'cash', amount: cashAmt });
+        if (upiAmt > 0) splits.push({ method: 'upi', amount: upiAmt });
+        payload.payment_splits = splits;
+        payload.amount_paid = cashAmt + upiAmt;
+      }
       try {
-        const res = await Api.post('/invoices', {
-          customer_id: custId,
-          invoice_type: gstRegistered ? fd.get('invoice_type') : 'non_gst_invoice',
-          is_gst: gstOn,
-          invoice_date: fd.get('invoice_date'),
-          discount_type: fd.get('discount_type'),
-          discount_value: Number(fd.get('discount_value') || 0),
-          amount_paid: Number(fd.get('amount_paid') || 0),
-          payment_method: fd.get('payment_method'),
-          items,
-        });
+        const res = await Api.post('/invoices', payload);
         toast('Bill saved!');
         if (onDone) onDone();
 
@@ -1081,14 +1165,14 @@
     const main = $('#mainContent');
     main.innerHTML = `
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Products &amp; Inventory</h3><button id="addProdBtn" class="btn btn-primary">+ Add Product</button></div>
+        <div class="card-header"><h3 class="card-title">Products &amp; Services</h3><button id="addProdBtn" class="btn btn-primary">+ Add Product / Service</button></div>
         <div class="toolbar">
-          <input id="prodSearch" placeholder="Search name, SKU, barcode...">
+          <input id="prodSearch" placeholder="Search name, SKU, barcode, HSN, IMEI...">
           <label style="flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="lowStockOnly" style="width:auto;"> Low Stock Only</label>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Name</th><th>SKU</th><th>Purchase</th><th>Selling</th><th>GST%</th><th>Stock</th><th>Action</th></tr></thead>
+            <thead><tr><th>Name</th><th>SKU / HSN / IMEI</th><th>Purchase</th><th>Selling</th><th>GST%</th><th>Stock</th><th>Action</th></tr></thead>
             <tbody id="prodTbody"><tr><td colspan="7">Loading...</td></tr></tbody>
           </table>
         </div>
@@ -1098,43 +1182,86 @@
       const q = encodeURIComponent($('#prodSearch').value.trim());
       const low = $('#lowStockOnly').checked ? '1' : '0';
       const res = await Api.get(`/products?search=${q}&low_stock=${low}`);
-      $('#prodTbody').innerHTML = (res.data || []).map((p) => `
+      $('#prodTbody').innerHTML = (res.data || []).map((p) => {
+        const isService = p.item_type === 'service';
+        const metaParts = [];
+        if (p.sku) metaParts.push(`SKU: ${esc(p.sku)}`);
+        if (p.hsn_sac) metaParts.push(`HSN/SAC: ${esc(p.hsn_sac)}`);
+        if (p.imei_serial) metaParts.push(`IMEI: ${esc(p.imei_serial)}`);
+        if (p.barcode) metaParts.push(`Barcode: ${esc(p.barcode)}`);
+        return `
         <tr>
-          <td><strong>${esc(p.name)}</strong></td>
-          <td>${esc(p.sku || '-')}</td>
+          <td>
+            <strong>${esc(p.name)}</strong>
+            ${isService ? '<span class="badge badge-neutral" style="margin-left:6px;">Service</span>' : ''}
+          </td>
+          <td>${metaParts.length ? `<span style="font-size:12px;color:var(--text-muted);">${metaParts.join(' | ')}</span>` : '-'}</td>
           <td>${money(p.purchase_price)}</td>
           <td>${money(p.selling_price)}</td>
           <td>${esc(p.gst_rate)}%</td>
-          <td><span class="badge ${Number(p.current_stock) <= Number(p.low_stock_threshold) ? 'badge-danger' : 'badge-success'}">${esc(p.current_stock)} ${esc(p.unit)}</span></td>
-          <td><button class="btn btn-sm btn-outline" onclick="window.__bm.adjustStock(${p.id}, '${esc(p.name)}')">Adjust Stock</button></td>
+          <td>${isService
+            ? '<span class="badge badge-neutral">Service</span>'
+            : `<span class="badge ${Number(p.current_stock) <= Number(p.low_stock_threshold) ? 'badge-danger' : 'badge-success'}">${esc(p.current_stock)} ${esc(p.unit)}</span>`}</td>
+          <td>${isService
+            ? '<span style="color:var(--text-muted);font-size:12px;">-</span>'
+            : `<button class="btn btn-sm btn-outline" onclick="window.__bm.adjustStock(${p.id}, '${esc(p.name)}')">Adjust Stock</button>`}</td>
         </tr>
-      `).join('') || '<tr><td colspan="7">No products found.</td></tr>';
+      `;
+      }).join('') || '<tr><td colspan="7">No products or services found.</td></tr>';
     };
     $('#prodSearch').addEventListener('input', load);
     $('#lowStockOnly').addEventListener('change', load);
     $('#addProdBtn').addEventListener('click', () => {
-      openModal('Add Product', `
+      openModal('Add Product / Service', `
         <form id="addProdForm" class="auth-form">
           <div class="form-grid">
-            <label>Product Name *<input name="name" required></label>
+            <label>Item Type *
+              <select name="item_type" id="prodItemType">
+                <option value="product">Product</option>
+                <option value="service">Service</option>
+              </select>
+            </label>
+            <label>Name *<input name="name" required></label>
+            <label>HSN / SAC<input name="hsn_sac" placeholder="e.g. 8517 or 9983"></label>
             <label>SKU<input name="sku"></label>
             <label>Barcode<input name="barcode"></label>
-            <label>Unit<input name="unit" value="PCS"></label>
+            <label>IMEI / Serial No.<input name="imei_serial" placeholder="Optional"></label>
+            <label>Unit<input name="unit" id="prodUnitInput" value="PCS"></label>
             <label>Purchase Price<input name="purchase_price" type="number" step="0.01" value="0"></label>
             <label>Selling Price *<input name="selling_price" type="number" step="0.01" required></label>
             <label>GST Rate (%)<input name="gst_rate" type="number" step="0.01" value="18"></label>
-            <label>Opening Stock<input name="opening_stock" type="number" step="0.01" value="0"></label>
-            <label>Low Stock Alert<input name="low_stock_threshold" type="number" step="0.01" value="5"></label>
+            <label id="prodOpeningStockWrap">Opening Stock<input name="opening_stock" id="prodOpeningStock" type="number" step="0.01" value="0"></label>
+            <label id="prodLowStockWrap">Low Stock Alert<input name="low_stock_threshold" id="prodLowStock" type="number" step="0.01" value="5"></label>
           </div>
-          <button type="submit" class="btn btn-primary">Save Product</button>
+          <button type="submit" class="btn btn-primary">Save</button>
         </form>
       `);
+      const syncItemType = () => {
+        const isSvc = $('#prodItemType').value === 'service';
+        $('#prodOpeningStockWrap').classList.toggle('hidden', isSvc);
+        $('#prodLowStockWrap').classList.toggle('hidden', isSvc);
+        $('#prodOpeningStock').disabled = isSvc;
+        $('#prodLowStock').disabled = isSvc;
+        if (isSvc && $('#prodUnitInput').value === 'PCS') {
+          $('#prodUnitInput').value = 'SRV';
+        } else if (!isSvc && $('#prodUnitInput').value === 'SRV') {
+          $('#prodUnitInput').value = 'PCS';
+        }
+      };
+      $('#prodItemType').addEventListener('change', syncItemType);
+      syncItemType();
+
       $('#addProdForm').addEventListener('submit', async (e) => {
         e.preventDefault();
+        const payload = Object.fromEntries(new FormData(e.target));
+        if (payload.item_type === 'service') {
+          payload.opening_stock = 0;
+          payload.low_stock_threshold = 0;
+        }
         try {
-          await Api.post('/products', Object.fromEntries(new FormData(e.target)));
+          await Api.post('/products', payload);
           closeModal();
-          toast('Product added!');
+          toast(payload.item_type === 'service' ? 'Service added!' : 'Product added!');
           load();
         } catch (err) { toast(err.message, 'error'); }
       });
@@ -1255,13 +1382,107 @@
     const res = await Api.get('/payments');
     $('#mainContent').innerHTML = `
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Payment History</h3></div>
+        <div class="card-header">
+          <h3 class="card-title">Payment History</h3>
+          <button id="addPaymentBtn" class="btn btn-primary">+ Record Payment / Advance</button>
+        </div>
         <div class="table-wrap"><table>
-          <thead><tr><th>Date</th><th>Direction</th><th>Party</th><th>Method</th><th>Amount</th><th>Ref #</th></tr></thead>
-          <tbody>${(res.data || []).map((p) => `<tr><td>${esc(p.payment_date)}</td><td>${esc(p.payment_direction)}</td><td>${esc(p.party_type)} #${p.party_id}</td><td>${esc(p.payment_method)}</td><td>${money(p.amount)}</td><td>${esc(p.reference_number || '-')}</td></tr>`).join('') || '<tr><td colspan="6">No payments recorded.</td></tr>'}</tbody>
+          <thead><tr><th>Date</th><th>Direction</th><th>Party</th><th>Method</th><th>Amount</th><th>Ref #</th><th>Actions</th></tr></thead>
+          <tbody>${(res.data || []).map((p) => `
+            <tr>
+              <td>${esc(p.payment_date)}</td>
+              <td><span class="badge badge-${p.payment_direction === 'in' ? 'success' : 'warning'}">${esc(p.payment_direction === 'in' ? 'Received' : 'Paid Out')}</span></td>
+              <td>${esc(p.party_name || `${p.party_type} #${p.party_id}`)}</td>
+              <td>${esc(p.payment_method)}</td>
+              <td><strong>${money(p.amount)}</strong></td>
+              <td>${esc(p.reference_number || '-')}</td>
+              <td><button class="btn btn-sm btn-outline" onclick="window.__bm.openReceipt(${p.id})">Receipt</button></td>
+            </tr>
+          `).join('') || '<tr><td colspan="7">No payments recorded.</td></tr>'}</tbody>
         </table></div>
       </div>
     `;
+    $('#addPaymentBtn').addEventListener('click', async () => {
+      try {
+        const [custRes, invRes] = await Promise.all([
+          Api.get('/customers?per_page=200'),
+          Api.get('/invoices?per_page=200'),
+        ]);
+        const customers = custRes.data || [];
+        if (!customers.length) {
+          toast('Please add a customer first.', 'error');
+          return;
+        }
+        const pendingInvoices = (invRes.data || []).filter((i) => Number(i.balance_due) > 0);
+        openModal('Record Payment / Advance', `
+          <form id="advPayForm" class="auth-form">
+            <label>Customer *
+              <select name="party_id" id="advPayCust" required>
+                ${customers.map((c) => `<option value="${c.id}">${esc(c.name)} (${esc(c.phone || 'N/A')})</option>`).join('')}
+              </select>
+            </label>
+            <label>Invoice (Optional — leave blank for Advance)
+              <select name="invoice_id" id="advPayInv">
+                <option value="">-- Advance / On-Account Payment --</option>
+              </select>
+            </label>
+            <div class="form-grid">
+              <label>Amount (₹) *<input name="amount" id="advPayAmt" type="number" step="0.01" min="0.01" required></label>
+              <label>Payment Date *<input name="payment_date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+              <label>Payment Method *
+                <select name="payment_method" required>
+                  <option value="cash">Cash</option>
+                  <option value="upi">UPI</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="card">Card</option>
+                  <option value="cheque">Cheque</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+              <label>Reference / UTR<input name="reference_number" placeholder="Optional"></label>
+            </div>
+            <label>Notes<input name="notes" placeholder="Optional notes"></label>
+            <button type="submit" class="btn btn-primary">Save Payment</button>
+          </form>
+        `);
+        const syncInvoices = () => {
+          const cid = Number($('#advPayCust').value);
+          const matching = pendingInvoices.filter((i) => Number(i.customer_id) === cid);
+          $('#advPayInv').innerHTML = `<option value="">-- Advance / On-Account Payment --</option>` + matching.map((i) =>
+            `<option value="${i.id}" data-bal="${Number(i.balance_due)}">${esc(i.invoice_number)} (Due: ${money(i.balance_due)})</option>`
+          ).join('');
+        };
+        $('#advPayCust').addEventListener('change', syncInvoices);
+        $('#advPayInv').addEventListener('change', (e) => {
+          const opt = e.target.selectedOptions[0];
+          if (opt && opt.dataset.bal) {
+            $('#advPayAmt').value = Number(opt.dataset.bal).toFixed(2);
+          }
+        });
+        syncInvoices();
+
+        $('#advPayForm').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          try {
+            await Api.post('/payments', {
+              payment_direction: 'in',
+              party_type: 'customer',
+              party_id: Number(fd.get('party_id')),
+              invoice_id: fd.get('invoice_id') ? Number(fd.get('invoice_id')) : null,
+              amount: Number(fd.get('amount')),
+              payment_date: fd.get('payment_date'),
+              payment_method: fd.get('payment_method'),
+              reference_number: fd.get('reference_number') || null,
+              notes: fd.get('notes') || null,
+            });
+            closeModal();
+            toast('Payment recorded!');
+            renderPayments();
+          } catch (err) { toast(err.message, 'error'); }
+        });
+      } catch (err) { toast(err.message, 'error'); }
+    });
   }
 
   async function renderReports() {
@@ -1314,6 +1535,20 @@
     const b = res.data;
     const isGst = Number(b.gst_registered) === 1;
     $('#mainContent').innerHTML = `
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header"><h3 class="card-title">Business Logo</h3></div>
+        <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:12px;">
+          ${b.logo_path
+            ? `<img src="${esc(b.logo_path)}" alt="Business Logo" style="max-height:68px;max-width:160px;border-radius:8px;border:1px solid var(--border);object-fit:contain;background:#fff;padding:4px;">`
+            : '<span style="font-size:13px;color:var(--text-muted);">No logo uploaded yet.</span>'}
+        </div>
+        <form id="bizLogoForm" class="auth-form" style="flex-direction:row;align-items:flex-end;flex-wrap:wrap;gap:12px;">
+          <label style="flex:1;min-width:220px;">Upload Logo (PNG, JPEG, or WebP, max 2MB)
+            <input type="file" name="logo" id="bizLogoInput" accept="image/png,image/jpeg,image/webp" required>
+          </label>
+          <button type="submit" class="btn btn-outline">Upload Logo</button>
+        </form>
+      </div>
       <div class="card">
         <div class="card-header"><h3 class="card-title">Business Settings</h3></div>
         <form id="bizSettingsForm" class="auth-form">
@@ -1339,6 +1574,21 @@
       </div>
     `;
     bindGstToggle($('#settingsBizGstReg'), $('#settingsBizGstinWrap'), $('#settingsBizGstin'));
+    $('#bizLogoForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const file = $('#bizLogoInput').files?.[0];
+      if (!file) {
+        toast('Please select a logo image.', 'error');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('logo', file);
+      try {
+        await Api.post(`/businesses/${bizId}/logo`, fd);
+        toast('Business logo updated!');
+        await renderSettings();
+      } catch (err) { toast(err.message, 'error'); }
+    });
     $('#bizSettingsForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
@@ -1595,13 +1845,25 @@
         } catch (err) { toast(err.message, 'error'); }
       });
     },
-    viewCustLedger: async (id) => {
+    openReceipt: async (paymentId) => {
       try {
-        const res = await Api.get(`/customers/${id}/ledger`);
+        const blob = await Api.fetchBlob(`/payments/${paymentId}/receipt`);
+        window.open(URL.createObjectURL(blob), '_blank');
+      } catch (err) { toast(err.message, 'error'); }
+    },
+    viewCustLedger: async (id, from = '', to = '') => {
+      try {
+        const params = new URLSearchParams();
+        if (from) params.set('from', from);
+        if (to) params.set('to', to);
+        const qs = params.toString() ? `?${params.toString()}` : '';
+        const res = await Api.get(`/customers/${id}/ledger${qs}`);
         const d = res.data;
         const c = d.customer;
         const s = d.summary;
         const pending = s.pending_balance ?? s.outstanding_balance;
+        const opening = s.opening_balance ?? s.previous_balance ?? 0;
+        const txns = d.transactions || [];
         openModal(`Customer Profile: ${c.name}`, `
           <div class="step-section" style="margin-bottom:14px;">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
@@ -1613,12 +1875,41 @@
               <button type="button" class="btn btn-sm btn-outline" onclick="window.__bm.editCustomer(${c.id})">Edit Details</button>
             </div>
           </div>
-          <div class="grid-4" style="margin-bottom:14px;">
-            <div class="card" style="padding:12px;"><div class="kpi-label">Total Bills</div><div class="kpi-value" style="font-size:18px;">${Number(s.total_bills ?? (d.invoices || []).length)}</div></div>
-            <div class="card" style="padding:12px;"><div class="kpi-label">Total Sales</div><div class="kpi-value" style="font-size:18px;">${money(s.total_sales)}</div></div>
-            <div class="card" style="padding:12px;"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="font-size:18px;">${money(s.total_paid ?? 0)}</div></div>
-            <div class="card" style="padding:12px;"><div class="kpi-label">Pending Balance</div><div class="kpi-value" style="font-size:18px;color:${Number(pending) > 0 ? 'var(--danger)' : 'var(--success)'};">${money(pending)}</div></div>
+          <div class="toolbar" style="margin-bottom:14px;">
+            <label style="flex:1;min-width:130px;">From Date<input type="date" id="ledgerFromDate" value="${esc(from)}"></label>
+            <label style="flex:1;min-width:130px;">To Date<input type="date" id="ledgerToDate" value="${esc(to)}"></label>
+            <button type="button" id="ledgerFilterBtn" class="btn btn-sm btn-primary" style="align-self:flex-end;">Filter</button>
+            <button type="button" id="ledgerClearBtn" class="btn btn-sm btn-outline" style="align-self:flex-end;">Clear</button>
           </div>
+          <div class="grid-4" style="grid-template-columns:repeat(auto-fit,minmax(125px,1fr));margin-bottom:14px;">
+            <div class="card" style="padding:12px;"><div class="kpi-label">Previous Balance</div><div class="kpi-value" style="font-size:17px;">${money(opening)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Total Bills</div><div class="kpi-value" style="font-size:17px;">${Number(s.total_bills ?? (d.invoices || []).length)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Total Sales</div><div class="kpi-value" style="font-size:17px;">${money(s.total_sales)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Total Paid</div><div class="kpi-value" style="font-size:17px;">${money(s.total_paid ?? 0)}</div></div>
+            <div class="card" style="padding:12px;"><div class="kpi-label">Pending Balance</div><div class="kpi-value" style="font-size:17px;color:${Number(pending) > 0 ? 'var(--danger)' : 'var(--success)'};">${money(pending)}</div></div>
+          </div>
+          <h4 style="margin:0 0 8px;">Transaction History</h4>
+          <div class="table-wrap" style="margin-bottom:16px;"><table>
+            <thead><tr><th>Date</th><th>Type</th><th>Ref #</th><th>Details</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>${txns.map((t) => {
+              const isPay = t.kind === 'payment';
+              return `
+                <tr>
+                  <td>${esc(t.date)}</td>
+                  <td><span class="badge badge-${isPay ? 'success' : 'neutral'}">${isPay ? 'Payment' : 'Invoice'}</span></td>
+                  <td><strong>${esc(t.number)}</strong></td>
+                  <td>${isPay
+                    ? `${esc(t.method || '-')}${t.reference_number ? ` (${esc(t.reference_number)})` : ''}`
+                    : `Paid: ${money(t.paid)} | Bal: ${money(t.balance)}`}</td>
+                  <td><strong>${money(t.amount)}</strong></td>
+                  <td><span class="badge badge-${t.status === 'paid' || t.status === 'received' ? 'success' : (t.status === 'partial' ? 'warning' : 'danger')}">${esc(t.status)}</span></td>
+                  <td>${isPay
+                    ? `<button class="btn btn-sm btn-outline" onclick="window.__bm.openReceipt(${t.id})">Receipt</button>`
+                    : `<button class="btn btn-sm btn-outline" onclick="window.__bm.viewInvoice(${t.id})">View</button>`}</td>
+                </tr>
+              `;
+            }).join('') || '<tr><td colspan="7">No transactions in this range.</td></tr>'}</tbody>
+          </table></div>
           <h4 style="margin:0 0 8px;">All Bills</h4>
           <div class="table-wrap"><table>
             <thead><tr><th>Invoice #</th><th>Date</th><th>Total</th><th>Paid</th><th>Remaining</th><th>Status</th><th>Actions</th></tr></thead>
@@ -1642,6 +1933,12 @@
             `).join('') || '<tr><td colspan="7">No bills for this customer yet.</td></tr>'}</tbody>
           </table></div>
         `);
+        $('#ledgerFilterBtn').addEventListener('click', () => {
+          window.__bm.viewCustLedger(id, $('#ledgerFromDate').value, $('#ledgerToDate').value);
+        });
+        $('#ledgerClearBtn').addEventListener('click', () => {
+          window.__bm.viewCustLedger(id, '', '');
+        });
       } catch (err) { toast(err.message, 'error'); }
     },
     adjustStock: (id, name) => {

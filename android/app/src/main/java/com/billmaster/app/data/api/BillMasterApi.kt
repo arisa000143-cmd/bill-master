@@ -66,8 +66,15 @@ interface BillMasterApi {
     @POST("customers/import")
     suspend fun importCustomers(@Body body: ImportContactsRequest): ApiResponse<ImportContactsResultDto>
 
+    @POST("customers/walk-in")
+    suspend fun walkInCustomer(): ApiResponse<CustomerDto>
+
     @GET("customers/{id}/ledger")
-    suspend fun getCustomerLedger(@Path("id") id: Long): ApiResponse<CustomerLedgerDto>
+    suspend fun getCustomerLedger(
+        @Path("id") id: Long,
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null
+    ): ApiResponse<CustomerLedgerDto>
 
     @GET("products")
     suspend fun getProducts(@Query("per_page") perPage: Int = 100): ApiResponse<List<ProductDto>>

@@ -64,13 +64,17 @@ final class InvoiceController
     public function store(Request $request): Response
     {
         $data = $request->all();
-        $errors = Validator::validate($data, [
-            'customer_id' => 'required|integer',
+        $isWalkIn = !empty($data['walk_in']);
+        $rules = [
             'invoice_type' => 'in:gst_invoice,non_gst_invoice,estimate,proforma,sales_invoice,sales_return,credit_note,debit_note',
             'invoice_date' => 'required|date',
             'items' => 'required|array',
-            'payment_method' => 'in:cash,upi,bank_transfer,card,cheque,other',
-        ]);
+            'payment_method' => 'in:cash,upi,bank_transfer,card,cheque,split,other',
+        ];
+        if (!$isWalkIn) {
+            $rules['customer_id'] = 'required|integer';
+        }
+        $errors = Validator::validate($data, $rules);
         if ($errors !== []) {
             return Response::error('Validation failed.', 422, 'validation_error', $errors);
         }
@@ -82,12 +86,27 @@ final class InvoiceController
         $businessId = (int) $business['id'];
         $pdo = Database::connection();
 
-        // Verify customer belongs to this business
-        $custStmt = $pdo->prepare('SELECT * FROM customers WHERE id = :cid AND business_id = :bid LIMIT 1');
-        $custStmt->execute(['cid' => (int) $data['customer_id'], 'bid' => $businessId]);
-        $customer = $custStmt->fetch();
-        if (!$customer) {
-            return Response::error('Customer not found in this business.', 404, 'customer_not_found');
+        if ($isWalkIn && empty($data['customer_id'])) {
+            $wStmt = $pdo->prepare("SELECT * FROM customers WHERE business_id = :bid AND phone = '0000000000' LIMIT 1");
+            $wStmt->execute(['bid' => $businessId]);
+            $customer = $wStmt->fetch();
+            if (!$customer) {
+                $pdo->prepare("INSERT INTO customers (business_id, name, phone, address) VALUES (:bid, 'Walk-in Customer', '0000000000', 'Counter Sale')")
+                    ->execute(['bid' => $businessId]);
+                $wId = (int) $pdo->lastInsertId();
+                $wStmt = $pdo->prepare('SELECT * FROM customers WHERE id = :id');
+                $wStmt->execute(['id' => $wId]);
+                $customer = $wStmt->fetch();
+            }
+            $data['customer_id'] = (int) $customer['id'];
+        } else {
+            // Verify customer belongs to this business
+            $custStmt = $pdo->prepare('SELECT * FROM customers WHERE id = :cid AND business_id = :bid LIMIT 1');
+            $custStmt->execute(['cid' => (int) $data['customer_id'], 'bid' => $businessId]);
+            $customer = $custStmt->fetch();
+            if (!$customer) {
+                return Response::error('Customer not found in this business.', 404, 'customer_not_found');
+            }
         }
 
         // Enforce Indian GST law: Non-GST registered business cannot issue GST tax invoices
@@ -169,16 +188,21 @@ final class InvoiceController
                 $totalIgst = bcadd($totalIgst, $igst, 2);
 
                 $productId = !empty($rawItem['product_id']) ? (int) $rawItem['product_id'] : null;
+                $imeiSerial = isset($rawItem['imei_serial']) ? Validator::sanitizeString((string) $rawItem['imei_serial']) : null;
                 if ($productId !== null) {
-                    $pStmt = $pdo->prepare('SELECT id, current_stock, name FROM products WHERE id = :pid AND business_id = :bid AND is_active = 1 LIMIT 1');
+                    $pStmt = $pdo->prepare('SELECT id, item_type, current_stock, name, imei_serial FROM products WHERE id = :pid AND business_id = :bid AND is_active = 1 LIMIT 1');
                     $pStmt->execute(['pid' => $productId, 'bid' => $businessId]);
                     $prod = $pStmt->fetch();
                     if (!$prod) {
                         Database::rollBack();
                         return Response::error("Product ID {$productId} not found in this business.", 404, 'product_not_found');
                     }
+                    if ($imeiSerial === null && !empty($prod['imei_serial'])) {
+                        $imeiSerial = (string) $prod['imei_serial'];
+                    }
 
-                    if ($affectsStockOut || $affectsStockIn) {
+                    $isService = ($prod['item_type'] ?? 'product') === 'service';
+                    if (!$isService && ($affectsStockOut || $affectsStockIn)) {
                         $delta = $affectsStockOut ? -(float) $qty : (float) $qty;
                         $newStock = (float) $prod['current_stock'] + $delta;
                         if ($affectsStockOut && $newStock < 0) {
@@ -192,6 +216,7 @@ final class InvoiceController
                             'product_id' => $productId,
                             'item_name' => Validator::sanitizeString((string) $rawItem['item_name']),
                             'hsn_sac' => isset($rawItem['hsn_sac']) ? Validator::sanitizeString((string) $rawItem['hsn_sac']) : null,
+                            'imei_serial' => $imeiSerial,
                             'quantity' => $qty,
                             'unit' => Validator::sanitizeString((string) ($rawItem['unit'] ?? 'PCS')) ?: 'PCS',
                             'rate' => $rate,
@@ -211,6 +236,7 @@ final class InvoiceController
                     'product_id' => $productId,
                     'item_name' => Validator::sanitizeString((string) $rawItem['item_name']),
                     'hsn_sac' => isset($rawItem['hsn_sac']) ? Validator::sanitizeString((string) $rawItem['hsn_sac']) : null,
+                    'imei_serial' => $imeiSerial,
                     'quantity' => $qty,
                     'unit' => Validator::sanitizeString((string) ($rawItem['unit'] ?? 'PCS')) ?: 'PCS',
                     'rate' => $rate,
@@ -236,7 +262,17 @@ final class InvoiceController
             $totalTax = bcadd($totalCgst, bcadd($totalSgst, $totalIgst, 2), 2);
             $grandTotal = bcadd(bcsub($subtotal, $invoiceDisc, 2), $totalTax, 2);
 
-            $amountPaid = number_format(max(0.0, (float) ($data['amount_paid'] ?? 0)), 2, '.', '');
+            $paymentSplits = is_array($data['payment_splits'] ?? null) ? $data['payment_splits'] : [];
+            if ($paymentSplits !== []) {
+                $splitSum = '0.00';
+                foreach ($paymentSplits as $sp) {
+                    $spAmt = number_format(max(0.0, (float) ($sp['amount'] ?? 0)), 2, '.', '');
+                    $splitSum = bcadd($splitSum, $spAmt, 2);
+                }
+                $amountPaid = $splitSum;
+            } else {
+                $amountPaid = number_format(max(0.0, (float) ($data['amount_paid'] ?? 0)), 2, '.', '');
+            }
             if (bccomp($amountPaid, $grandTotal, 2) > 0) {
                 $amountPaid = $grandTotal;
             }
@@ -282,9 +318,9 @@ final class InvoiceController
 
             $itemStmt = $pdo->prepare('
                 INSERT INTO invoice_items
-                (invoice_id, business_id, product_id, item_name, hsn_sac, quantity, unit, rate, discount_amount, taxable_amount, gst_rate, cgst_amount, sgst_amount, igst_amount, line_total)
+                (invoice_id, business_id, product_id, item_name, hsn_sac, imei_serial, quantity, unit, rate, discount_amount, taxable_amount, gst_rate, cgst_amount, sgst_amount, igst_amount, line_total)
                 VALUES
-                (:iid, :bid, :pid, :name, :hsn, :qty, :unit, :rate, :disc, :taxable, :gst_rate, :cgst, :sgst, :igst, :total)
+                (:iid, :bid, :pid, :name, :hsn, :imei, :qty, :unit, :rate, :disc, :taxable, :gst_rate, :cgst, :sgst, :igst, :total)
             ');
             $moveStmt = $pdo->prepare('
                 INSERT INTO stock_movements (business_id, product_id, movement_type, quantity_delta, balance_after, reference_type, reference_id, notes, created_by)
@@ -298,6 +334,7 @@ final class InvoiceController
                     'pid' => $item['product_id'],
                     'name' => $item['item_name'],
                     'hsn' => $item['hsn_sac'],
+                    'imei' => $item['imei_serial'] ?? null,
                     'qty' => $item['quantity'],
                     'unit' => $item['unit'],
                     'rate' => $item['rate'],
@@ -325,17 +362,38 @@ final class InvoiceController
                 }
             }
 
-            if (bccomp($amountPaid, '0.00', 2) > 0) {
-                $pdo->prepare("
-                    INSERT INTO payments (business_id, payment_direction, party_type, party_id, invoice_id, amount, payment_date, payment_method, notes, created_by)
-                    VALUES (:bid, 'in', 'customer', :cid, :iid, :amt, :pdate, :pm, :notes, :uid)
-                ")->execute([
+            $payInsert = $pdo->prepare("
+                INSERT INTO payments (business_id, payment_direction, party_type, party_id, invoice_id, amount, payment_date, payment_method, reference_number, notes, created_by)
+                VALUES (:bid, 'in', 'customer', :cid, :iid, :amt, :pdate, :pm, :ref, :notes, :uid)
+            ");
+            if ($paymentSplits !== []) {
+                foreach ($paymentSplits as $sp) {
+                    $spAmt = number_format(max(0.0, (float) ($sp['amount'] ?? 0)), 2, '.', '');
+                    if (bccomp($spAmt, '0.00', 2) <= 0) {
+                        continue;
+                    }
+                    $spMethod = in_array(($sp['method'] ?? 'cash'), ['cash', 'upi', 'bank_transfer', 'card', 'cheque', 'other'], true) ? $sp['method'] : 'cash';
+                    $payInsert->execute([
+                        'bid' => $businessId,
+                        'cid' => (int) $data['customer_id'],
+                        'iid' => $invoiceId,
+                        'amt' => $spAmt,
+                        'pdate' => $data['invoice_date'],
+                        'pm' => $spMethod,
+                        'ref' => isset($sp['reference_number']) ? Validator::sanitizeString((string) $sp['reference_number']) : null,
+                        'notes' => "Split payment for {$invoiceNumber}",
+                        'uid' => $request->user['id'],
+                    ]);
+                }
+            } elseif (bccomp($amountPaid, '0.00', 2) > 0) {
+                $payInsert->execute([
                     'bid' => $businessId,
                     'cid' => (int) $data['customer_id'],
                     'iid' => $invoiceId,
                     'amt' => $amountPaid,
                     'pdate' => $data['invoice_date'],
                     'pm' => $data['payment_method'] ?? 'cash',
+                    'ref' => isset($data['payment_reference']) ? Validator::sanitizeString((string) $data['payment_reference']) : null,
                     'notes' => "Initial payment for {$invoiceNumber}",
                     'uid' => $request->user['id'],
                 ]);

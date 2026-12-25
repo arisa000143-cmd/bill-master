@@ -77,6 +77,7 @@ final class App
         $router->get('/api/v1/customers', [$custCtrl, 'index'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.read')]);
         $router->post('/api/v1/customers', [$custCtrl, 'store'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.create')]);
         $router->post('/api/v1/customers/import', [$custCtrl, 'importContacts'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.create')]);
+        $router->post('/api/v1/customers/walk-in', [$custCtrl, 'walkIn'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.create')]);
         $router->get('/api/v1/customers/{id}', [$custCtrl, 'show'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.read')]);
         $router->put('/api/v1/customers/{id}', [$custCtrl, 'update'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.update')]);
         $router->delete('/api/v1/customers/{id}', [$custCtrl, 'destroy'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('customers.delete')]);
@@ -111,6 +112,7 @@ final class App
         $payCtrl = new PaymentController();
         $router->get('/api/v1/payments', [$payCtrl, 'index'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('payments.read')]);
         $router->post('/api/v1/payments', [$payCtrl, 'store'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('payments.create')]);
+        $router->get('/api/v1/payments/{id}/receipt', [$payCtrl, 'receipt'], [$rateLimit, $auth, TenantMiddleware::requireBusiness('payments.read')]);
 
         // Dashboard & Accounting Reports
         $repCtrl = new ReportController();

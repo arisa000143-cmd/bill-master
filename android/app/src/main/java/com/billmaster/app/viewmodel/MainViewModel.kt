@@ -322,11 +322,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadCustomerLedger(customerId: Long) {
+    fun selectWalkInCustomer(onSelected: (CustomerDto) -> Unit) {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
             try {
-                val ledger = RetrofitClient.api.getCustomerLedger(customerId).data
+                val cust = RetrofitClient.api.walkInCustomer().data
+                    ?: throw IllegalStateException("Could not load Walk-in customer")
+                val existing = _state.value.customers
+                val updated = if (existing.any { it.id == cust.id }) existing else listOf(cust) + existing
+                _state.value = _state.value.copy(loading = false, customers = updated)
+                onSelected(cust)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(loading = false, error = e.message ?: "Walk-in customer error")
+            }
+        }
+    }
+
+    fun loadCustomerLedger(customerId: Long, from: String? = null, to: String? = null) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            try {
+                val f = from?.trim()?.ifBlank { null }
+                val t = to?.trim()?.ifBlank { null }
+                val ledger = RetrofitClient.api.getCustomerLedger(customerId, f, t).data
                 _state.value = _state.value.copy(loading = false, customerLedger = ledger)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(loading = false, error = e.message ?: "Failed to load customer ledger")
@@ -334,11 +352,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createProduct(name: String, sku: String?, sell: Double, buy: Double, gst: Double, stock: Double) {
+    fun createProduct(
+        name: String,
+        sku: String?,
+        sell: Double,
+        buy: Double,
+        gst: Double,
+        stock: Double,
+        itemType: String = "product",
+        hsnSac: String? = null,
+        barcode: String? = null,
+        imeiSerial: String? = null
+    ) {
         viewModelScope.launch {
             try {
-                RetrofitClient.api.createProduct(CreateProductRequest(name, sku, sell, buy, gst, stock))
-                _state.value = _state.value.copy(message = "Product added")
+                RetrofitClient.api.createProduct(
+                    CreateProductRequest(
+                        name = name,
+                        sku = sku,
+                        sellingPrice = sell,
+                        purchasePrice = buy,
+                        gstRate = gst,
+                        openingStock = if (itemType == "service") 0.0 else stock,
+                        itemType = itemType,
+                        hsnSac = hsnSac?.trim()?.ifBlank { null },
+                        barcode = barcode?.trim()?.ifBlank { null },
+                        imeiSerial = imeiSerial?.trim()?.ifBlank { null }
+                    )
+                )
+                _state.value = _state.value.copy(message = if (itemType == "service") "Service added" else "Product added")
                 refreshBusinessData()
             } catch (e: Exception) {
                 _state.value = _state.value.copy(error = e.message)
@@ -380,6 +422,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         paid: Double,
         paymentMethod: String,
         items: List<InvoiceItemInput>,
+        walkIn: Boolean = false,
+        paymentSplits: List<PaymentSplitInput>? = null,
         onDone: (CreatedInvoiceResponseDto?) -> Unit
     ) {
         viewModelScope.launch {
@@ -395,7 +439,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         discountValue = discountValue,
                         amountPaid = paid,
                         paymentMethod = paymentMethod,
-                        items = items
+                        items = items,
+                        walkIn = walkIn,
+                        paymentSplits = paymentSplits
                     )
                 )
                 _state.value = _state.value.copy(loading = false, message = "Bill saved")
