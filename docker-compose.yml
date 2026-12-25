@@ -1,0 +1,38 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: bill_master_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE:-bill_master}
+      MYSQL_USER: ${DB_USERNAME:-bill_master_user}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-change_me_strong_password}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-change_me_root_password}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./backend/database/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    image: php:8.3-cli
+    container_name: bill_master_api
+    working_dir: /var/www/html
+    command: php -S 0.0.0.0:8080 -t backend/public
+    ports:
+      - "8080:8080"
+    volumes:
+      - .:/var/www/html
+    env_file:
+      - .env
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+volumes:
+  mysql_data:

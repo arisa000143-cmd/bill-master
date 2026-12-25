@@ -1,0 +1,34 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+
+# PHP / Composer
+backend/vendor/
+backend/storage/logs/*.log
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+backend/storage/ratelimit/*
+!backend/storage/ratelimit/.gitkeep
+*.sqlite
+*.sqlite3
+
+# Android / Gradle
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/.idea/
+*.iml
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

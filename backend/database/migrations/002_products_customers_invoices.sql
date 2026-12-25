@@ -1,0 +1,131 @@
+-- Migration 002: Products, Stock Movements, Customers & Invoices
+
+CREATE TABLE IF NOT EXISTS product_categories (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    business_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    description VARCHAR(255) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_prod_cat_business FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+    UNIQUE KEY uq_prod_cat_biz_name (business_id, name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS products (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    business_id BIGINT UNSIGNED NOT NULL,
+    category_id BIGINT UNSIGNED NULL,
+    name VARCHAR(190) NOT NULL,
+    sku VARCHAR(80) NULL,
+    barcode VARCHAR(100) NULL,
+    hsn_sac VARCHAR(20) NULL,
+    unit VARCHAR(30) NOT NULL DEFAULT 'PCS',
+    purchase_price DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    selling_price DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    opening_stock DECIMAL(15,3) NOT NULL DEFAULT 0.000,
+    current_stock DECIMAL(15,3) NOT NULL DEFAULT 0.000,
+    low_stock_threshold DECIMAL(15,3) NOT NULL DEFAULT 5.000,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_products_business FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+    CONSTRAINT fk_products_category FOREIGN KEY (category_id) REFERENCES product_categories(id) ON DELETE SET NULL,
+    INDEX idx_products_business (business_id),
+    INDEX idx_products_sku (business_id, sku),
+    INDEX idx_products_barcode (business_id, barcode)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS stock_movements (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    business_id BIGINT UNSIGNED NOT NULL,
+    product_id BIGINT UNSIGNED NOT NULL,
+    movement_type ENUM('opening', 'sale', 'sale_return', 'purchase', 'purchase_return', 'adjustment_in', 'adjustment_out') NOT NULL,
+    quantity_delta DECIMAL(15,3) NOT NULL,
+    balance_after DECIMAL(15,3) NOT NULL,
+    reference_type VARCHAR(50) NULL,
+    reference_id BIGINT UNSIGNED NULL,
+    notes VARCHAR(255) NULL,
+    created_by BIGINT UNSIGNED NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_stock_business FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+    CONSTRAINT fk_stock_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+    CONSTRAINT fk_stock_user FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_stock_biz_prod (business_id, product_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customers (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    business_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(190) NOT NULL,
+    phone VARCHAR(30) NULL,
+    email VARCHAR(190) NULL,
+    address TEXT NULL,
+    state VARCHAR(100) NULL,
+    state_code VARCHAR(10) NULL,
+    gstin VARCHAR(20) NULL,
+    opening_balance DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_customers_business FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+    INDEX idx_customers_business (business_id),
+    INDEX idx_customers_phone (business_id, phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS invoices (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    business_id BIGINT UNSIGNED NOT NULL,
+    customer_id BIGINT UNSIGNED NOT NULL,
+    invoice_number VARCHAR(60) NOT NULL,
+    invoice_type ENUM('gst_invoice', 'non_gst_invoice', 'estimate', 'proforma', 'sales_invoice', 'sales_return', 'credit_note', 'debit_note') NOT NULL DEFAULT 'gst_invoice',
+    is_gst TINYINT(1) NOT NULL DEFAULT 1,
+    invoice_date DATE NOT NULL,
+    due_date DATE NULL,
+    place_of_supply VARCHAR(100) NULL,
+    subtotal DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    discount_type ENUM('flat', 'percent') NOT NULL DEFAULT 'flat',
+    discount_value DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    discount_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    cgst_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    sgst_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    igst_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    total_tax DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    grand_total DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    amount_paid DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    balance_due DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    payment_status ENUM('unpaid', 'partial', 'paid') NOT NULL DEFAULT 'unpaid',
+    notes TEXT NULL,
+    terms TEXT NULL,
+    created_by BIGINT UNSIGNED NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_invoice_biz_number (business_id, invoice_number),
+    CONSTRAINT fk_invoices_business FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+    CONSTRAINT fk_invoices_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_invoices_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_invoices_biz_date (business_id, invoice_date),
+    INDEX idx_invoices_customer (business_id, customer_id),
+    INDEX idx_invoices_status (business_id, payment_status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS invoice_items (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    invoice_id BIGINT UNSIGNED NOT NULL,
+    business_id BIGINT UNSIGNED NOT NULL,
+    product_id BIGINT UNSIGNED NULL,
+    item_name VARCHAR(190) NOT NULL,
+    hsn_sac VARCHAR(20) NULL,
+    quantity DECIMAL(15,3) NOT NULL,
+    unit VARCHAR(30) NOT NULL DEFAULT 'PCS',
+    rate DECIMAL(15,2) NOT NULL,
+    discount_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    taxable_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0.00,
+    cgst_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    sgst_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    igst_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    line_total DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    CONSTRAINT fk_inv_items_invoice FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
+    CONSTRAINT fk_inv_items_business FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE,
+    CONSTRAINT fk_inv_items_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
+    INDEX idx_inv_items_invoice (invoice_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

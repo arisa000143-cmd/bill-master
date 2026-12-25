@@ -1,0 +1,47 @@
+name: Frontend & PWA Check
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate JavaScript syntax
+        run: |
+          node --check web/assets/js/api.js
+          node --check web/assets/js/app.js
+          node --check web/service-worker.js
+
+      - name: Validate PWA manifest and icons
+        run: |
+          node -e "
+            const fs = require('fs');
+            const m = JSON.parse(fs.readFileSync('web/manifest.json', 'utf8'));
+            if (!m.name || !m.short_name || !m.start_url || !Array.isArray(m.icons) || m.icons.length === 0) {
+              throw new Error('Invalid manifest.json');
+            }
+            for (const icon of m.icons) {
+              const p = 'web' + icon.src;
+              if (!fs.existsSync(p)) throw new Error('Missing icon: ' + p);
+            }
+            console.log('PWA manifest and icons valid.');
+          "
+
+      - name: Check required project files
+        run: |
+          test -f web/index.html
+          test -f web/offline.html
+          test -f web/service-worker.js
+          test -f .env.example
+          test -f docker-compose.yml
